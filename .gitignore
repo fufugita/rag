@@ -1,0 +1,8 @@
+# scratch / MCP auto-created
+artifacts/tmp/
+
+# local-only (never commit)
+*.local.json
+
+# compiled binaries
+bin/
