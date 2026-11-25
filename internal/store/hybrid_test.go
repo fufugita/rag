@@ -93,3 +93,14 @@ func TestToMatchExpr_BoundsTerms(t *testing.T) {
 		t.Fatalf("expression should be bounded to 16 terms, got %d ANDs", n)
 	}
 }
+func TestLooksLikeIdentifier(t *testing.T) {
+	yes := []string{"IntentClaimTTL", "GHSA-fq7j-8hxj-jfqh", "model_fp16.onnx", "v0.1.0", "rag-query", "port 8080"}
+	no := []string{"how does nmap detect service versions", "memory layers and session memory stack",
+		"pentest report writing structure", "sliver C2 setup playbook", "canary rules of engagement"}
+	for _, q := range yes {
+		if !looksLikeIdentifier(q) { t.Errorf("expected identifier-shaped: %q", q) }
+	}
+	for _, q := range no {
+		if looksLikeIdentifier(q) { t.Errorf("expected prose: %q", q) }
+	}
+}

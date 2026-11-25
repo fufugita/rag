@@ -6,6 +6,7 @@ package search
 
 import (
 	"fmt"
+	"os"
 
 	"rag/internal/embedder"
 	"rag/internal/imgembed"
@@ -55,6 +56,17 @@ func Search(e *embedder.Embedder, st *store.Store, query string, k int, corpus .
 	corpusArg := []string{}
 	if filter != "" && filter != "all" {
 		corpusArg = []string{filter}
+	}
+	// Retrieval mode. Hybrid is opt-in by environment so the eval harness can
+	// measure both over one binary and one index; RAG_HYBRID=0 restores the
+	// vector path without a rebuild. Default is vector-only until the eval
+	// shows hybrid is at least as good on every metric.
+	if os.Getenv("RAG_HYBRID") == "1" {
+		hits, err := st.SearchHybrid(query, vec, k, corpusArg, store.DefaultTrustWeights)
+		if err != nil {
+			return nil, fmt.Errorf("hybrid search: %w", err)
+		}
+		return hits, nil
 	}
 	hits, err := st.Search(vec, k, corpusArg, store.DefaultTrustWeights)
 	if err != nil {
