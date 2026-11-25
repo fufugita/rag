@@ -424,6 +424,12 @@ func (s *Store) Search(query []float32, k int, corpus []string, weights map[stri
 	if len(corpus) > 0 {
 		filter = corpus[0]
 	}
+	// Same translation as search.Search: an empty filter is a default search,
+	// so it must read through "all" and honour DefaultExcludedCorpora. Passing
+	// "" straight to GetAll would silently include every corpus.
+	if filter == "" {
+		filter = "all"
+	}
 	all, err := s.GetAll(filter)
 	if err != nil {
 		return nil, err

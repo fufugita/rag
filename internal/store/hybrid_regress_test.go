@@ -273,3 +273,58 @@ func TestGetAll_AllExcludesSessionsButEmptySeesEverything(t *testing.T) {
 		t.Fatalf("an explicit --corpus sessions must still work, got %d", len(only))
 	}
 }
+
+// The real query path, which is where the exclusion failed the first time.
+//
+// The earlier test called GetAll("all") directly and passed while production
+// searched everything: search.Search and Store.Search both pass "" when no
+// corpus is named, and GetAll("") means the unfiltered read that indexing
+// needs. Testing the helper instead of the caller hid that completely.
+func TestSearch_DefaultPathExcludesSessions(t *testing.T) {
+	st := newTestStore(t)
+	sess := chunk("s", "aardvark marker text")
+	sess.SourceCorpus = "sessions"
+	sess.Vector = []float32{1, 0} // the strongest possible vector match
+	wiki := chunk("w", "aardvark marker text")
+	wiki.SourceCorpus = "wiki"
+	wiki.Vector = []float32{1, 0}
+	for _, c := range []Chunk{sess, wiki} {
+		if err := st.UpsertChunk(c); err != nil {
+			t.Fatalf("upsert: %v", err)
+		}
+	}
+
+	// No corpus argument at all — the shape every real caller uses.
+	hits, err := st.Search([]float32{1, 0}, 10, nil, nil)
+	if err != nil {
+		t.Fatalf("Search: %v", err)
+	}
+	for _, h := range hits {
+		if h.Chunk.SourceCorpus == "sessions" {
+			t.Fatalf("default Search must not return sessions; got %s", h.Chunk.ID)
+		}
+	}
+	if len(hits) != 1 {
+		t.Fatalf("expected only the wiki chunk, got %d hits", len(hits))
+	}
+
+	// Naming the corpus still reaches it.
+	explicit, err := st.Search([]float32{1, 0}, 10, []string{"sessions"}, nil)
+	if err != nil {
+		t.Fatalf("Search(sessions): %v", err)
+	}
+	if len(explicit) != 1 || explicit[0].Chunk.SourceCorpus != "sessions" {
+		t.Fatalf("explicit sessions search must work, got %d hits", len(explicit))
+	}
+
+	// And the hybrid path must agree, since it routes through Search.
+	hyb, err := st.SearchHybrid("", []float32{1, 0}, 10, nil, nil)
+	if err != nil {
+		t.Fatalf("SearchHybrid: %v", err)
+	}
+	for _, h := range hyb {
+		if h.Chunk.SourceCorpus == "sessions" {
+			t.Fatalf("hybrid default path must not return sessions; got %s", h.Chunk.ID)
+		}
+	}
+}

@@ -23,12 +23,21 @@ func Search(e *embedder.Embedder, st *store.Store, query string, k int, corpus .
 	if len(corpus) > 0 {
 		filter = corpus[0]
 	}
+	// An empty filter means "every corpus a default search should see", which
+	// is GetAll's "all" — NOT GetAll's "" (that one is the unfiltered read
+	// indexing, stats and doctor rely on). Without this translation the
+	// DefaultExcludedCorpora skip never fires on the real query path, which is
+	// exactly what happened the first time this was wired.
+	readFilter := filter
+	if readFilter == "" {
+		readFilter = "all"
+	}
 
 	// Drift check: model_version pinning. Only text-model chunks are compared
 	// against the text embedder — image chunks (SigLIP) live in a different
 	// embedding space and are served by SearchCrossModal, so they must not
 	// trip the guard.
-	all, err := st.GetAll(filter)
+	all, err := st.GetAll(readFilter)
 	if err != nil {
 		return nil, err
 	}
