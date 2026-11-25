@@ -284,6 +284,18 @@ func (s *Store) CorpusHash(corpus ...string) (string, error) {
 
 // GetAll returns every stored chunk (optionally filtered by corpus) with its
 // vector, for in-memory k-NN. corpus "all" or "" returns everything.
+// DefaultExcludedCorpora are indexed but left out of an "all" search, because
+// another tool already serves the same content better. `sessions` is 9,606 raw
+// conversation transcripts (39% of the index) that duplicate the wiki and cost
+// a 0.90 trust weight to keep out of top-k; the `deja` MCP indexes the same
+// session files specifically for that job. They stay reachable by naming the
+// corpus explicitly (`--corpus sessions`).
+var DefaultExcludedCorpora = []string{"sessions"}
+
+// GetAll returns every chunk, optionally restricted to one corpus. The filter
+// "" means every corpus including the default-excluded ones (used by indexing,
+// stats and doctor, which must see the whole store); "all" means every corpus
+// a default search should see, which skips DefaultExcludedCorpora.
 func (s *Store) GetAll(corpus ...string) ([]Chunk, error) {
 	query := `SELECT id, source_path, section, chunk_index, chunk_total, text, sha256, mtime,
        model_version, frontmatter, linked_pages, code_block, code_lang, oversized, vector, source_corpus
@@ -292,6 +304,13 @@ FROM chunks`
 	if len(corpus) > 0 && corpus[0] != "" && corpus[0] != "all" {
 		query += ` WHERE source_corpus = ?`
 		args = append(args, corpus[0])
+	} else if len(corpus) > 0 && corpus[0] == "all" && len(DefaultExcludedCorpora) > 0 {
+		ph := make([]string, len(DefaultExcludedCorpora))
+		for i, c := range DefaultExcludedCorpora {
+			ph[i] = "?"
+			args = append(args, c)
+		}
+		query += ` WHERE source_corpus NOT IN (` + strings.Join(ph, ",") + `)`
 	}
 	rows, err := s.db.Query(query, args...)
 	if err != nil {

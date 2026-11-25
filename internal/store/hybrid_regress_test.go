@@ -230,3 +230,46 @@ func TestLooksLikeIdentifier_JSONPayloadIsNotAnIdentifier(t *testing.T) {
 		t.Skipf("known misroute: %q routes lexically (4+ tokens after splitting on spaces) — behaviour depends on the 3-token cap", q)
 	}
 }
+
+// "all" must mean "everything a default search should see", which excludes the
+// corpora another tool owns. It must NOT mean "everything in the store" —
+// indexing, stats and doctor pass "" and need the full picture.
+func TestGetAll_AllExcludesSessionsButEmptySeesEverything(t *testing.T) {
+	st := newTestStore(t)
+	for _, c := range []struct{ id, corpus string }{{"w", "wiki"}, {"s", "sessions"}, {"c", "cve"}} {
+		ch := chunk(c.id, "identical text so only the corpus filter decides")
+		ch.SourceCorpus = c.corpus
+		if err := st.UpsertChunk(ch); err != nil {
+			t.Fatalf("upsert: %v", err)
+		}
+	}
+
+	all, err := st.GetAll("all")
+	if err != nil {
+		t.Fatalf("GetAll(all): %v", err)
+	}
+	for _, c := range all {
+		if c.SourceCorpus == "sessions" {
+			t.Fatalf("a default search must not return sessions chunks; got %s", c.ID)
+		}
+	}
+	if len(all) != 2 {
+		t.Fatalf("expected wiki+cve = 2 chunks, got %d", len(all))
+	}
+
+	full, err := st.GetAll()
+	if err != nil {
+		t.Fatalf("GetAll(): %v", err)
+	}
+	if len(full) != 3 {
+		t.Fatalf("an unfiltered GetAll must see every corpus (indexing needs this), got %d", len(full))
+	}
+
+	only, err := st.GetAll("sessions")
+	if err != nil {
+		t.Fatalf("GetAll(sessions): %v", err)
+	}
+	if len(only) != 1 || only[0].SourceCorpus != "sessions" {
+		t.Fatalf("an explicit --corpus sessions must still work, got %d", len(only))
+	}
+}

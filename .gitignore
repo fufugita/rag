@@ -6,3 +6,7 @@ artifacts/tmp/
 
 # compiled binaries
 bin/
+
+# local MCP server build output (installed to ~/.local/bin)
+/rag-mcp
+/cmd/rag-mcp/rag-mcp
