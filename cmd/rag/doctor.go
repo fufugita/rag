@@ -9,6 +9,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"rag/internal/embedder"
+	"rag/internal/imgembed"
 	"rag/internal/store"
 )
 
@@ -95,11 +96,16 @@ Exits 0 when healthy, non-zero when any check fails (each issue printed).`,
 			}
 
 			// 5. Model pinning: stored chunks' model_version vs running binary.
+			// Image chunks (SigLIP) live in a different embedding space and are
+			// served by SearchCrossModal — they are not stale, so exclude them.
 			if st != nil {
 				all, _ := st.GetAll()
 				mismatch := 0
 				curVer := e.ModelVersion()
 				for _, c := range all {
+					if c.ModelVersion == imgembed.ModelVersion {
+						continue
+					}
 					if c.ModelVersion != curVer {
 						mismatch++
 					}

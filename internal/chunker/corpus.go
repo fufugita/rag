@@ -27,7 +27,7 @@ type CorpusItem struct {
 }
 
 // KnownCorpora is the set of indexable corpus names.
-var KnownCorpora = []string{"wiki", "wiki-images", "claude-mem", "mempalace", "writeups", "cve"}
+var KnownCorpora = []string{"wiki", "wiki-images", "claude-mem", "mempalace", "writeups", "cve", "sessions"}
 
 // ValidCorpus reports whether name is a known corpus.
 func ValidCorpus(name string) bool {
@@ -46,9 +46,16 @@ func ValidCorpus(name string) bool {
 //   - "writeups": PATT corpus from the writeup-search MCP (Phase 6a).
 //   - "cve": nuclei-templates CVE index (Phase 6b).
 func ReadCorpus(name, wikiRoot string) ([]CorpusItem, error) {
+	return ReadCorpusWithExcludes(name, wikiRoot, nil)
+}
+
+// ReadCorpusWithExcludes is ReadCorpus with directory-exclusion substrings
+// applied to the wiki walk (the --exclude flag; previously parsed but never
+// wired through, so external-CVE dump dirs were indexed at full trust).
+func ReadCorpusWithExcludes(name, wikiRoot string, exclude []string) ([]CorpusItem, error) {
 	switch name {
 	case "wiki":
-		return readWikiCorpus(wikiRoot)
+		return readWikiCorpus(wikiRoot, exclude)
 	case "wiki-images":
 		return readWikiImages(wikiRoot)
 	case "claude-mem":
@@ -59,17 +66,20 @@ func ReadCorpus(name, wikiRoot string) ([]CorpusItem, error) {
 		return readWriteupsCorpus()
 	case "cve":
 		return readCVECorpus()
+	case "sessions":
+		return readSessionsCorpus()
 	default:
 		return nil, fmt.Errorf("unknown corpus %q (known: %v)", name, KnownCorpora)
 	}
 }
 
-// readWikiCorpus walks a directory for .md files.
-func readWikiCorpus(root string) ([]CorpusItem, error) {
+// readWikiCorpus walks a directory for .md files, skipping dirs whose path
+// contains any exclude substring.
+func readWikiCorpus(root string, exclude []string) ([]CorpusItem, error) {
 	if root == "" {
 		root = os.Getenv("RAG_WIKI_ROOT")
 	}
-	files, err := WalkMarkdownFiles(root, nil)
+	files, err := WalkMarkdownFiles(root, exclude)
 	if err != nil {
 		return nil, err
 	}
@@ -204,10 +214,20 @@ func readassistantMemCorpus() ([]CorpusItem, error) {
 	}
 	defer db.Close()
 
+	// FIX A (2026-10-13, rev2 after cross-review): modern observations
+	// carry content in narrative + facts; only 436 legacy rows populated
+	// `text` (0.8%), so the old text-only filter made 99.2% of claude-mem
+	// unrecallable. Composition rules (see corpus_test.go fixtures):
+	//   - body = narrative if present, else facts, else text (legacy)
+	//   - facts are APPENDED to narrative when both present (they are
+	//     complementary: narrative is prose, facts is a structured list —
+	//     COALESCE-else would mask the other field for 52,900 rows)
+	//   - title is a prefix only, never the body source (one legacy row
+	//     has a text body with an unrelated title; title-as-body masked it)
 	rows, err := db.Query(`
-SELECT id, project, title, COALESCE(text,''), created_at
+SELECT id, project, COALESCE(title,''),
+       COALESCE(narrative,''), COALESCE(facts,''), COALESCE(text,''), created_at
 FROM observations
-WHERE text IS NOT NULL AND LENGTH(text) > 0
 ORDER BY id`)
 	if err != nil {
 		return nil, fmt.Errorf("query observations: %w", err)
@@ -217,16 +237,35 @@ ORDER BY id`)
 	var out []CorpusItem
 	for rows.Next() {
 		var id int
-		var project, title, text, createdAt string
-		if err := rows.Scan(&id, &project, &title, &text, &createdAt); err != nil {
+		var project, title, narrative, facts, text, createdAt string
+		if err := rows.Scan(&id, &project, &title, &narrative, &facts, &text, &createdAt); err != nil {
 			return nil, err
 		}
 		if project == "" {
 			project = "unknown"
 		}
-		content := text
-		if title != "" && !strings.HasPrefix(text, title) {
-			content = title + "\n\n" + text
+		// Compose body: narrative primary; facts appended when both present;
+		// text is the legacy fallback only when narrative AND facts are empty.
+		var body string
+		switch {
+		case narrative != "" && facts != "":
+			body = narrative + "\n\n" + facts
+		case narrative != "":
+			body = narrative
+		case facts != "":
+			body = facts
+		default:
+			body = text // legacy rows (436 total; 1 with a real body)
+		}
+		// Title as prefix only — never a body source, and only when it is
+		// not already the first line of the body.
+		content := body
+		if title != "" && !strings.HasPrefix(content, title) {
+			content = title + "\n\n" + content
+		}
+		// Final guard: a row with no body AND no title carries no content.
+		if strings.TrimSpace(content) == "" {
+			continue
 		}
 		mtime := parseRFC3339Epoch(createdAt)
 		out = append(out, CorpusItem{
@@ -459,4 +498,41 @@ var _ = json.Marshal
 // ![alt text](path). Group 1 = alt text, Group 2 = path.
 func imageRefRegex() *regexp.Regexp {
 	return regexp.MustCompile(`!\[([^\]]*)\]\(([^)]+)\)`)
+}
+
+// readSessionsCorpus reads session transcripts converted to markdown by
+// scripts/sessions-to-md.py. This replaces claude-mem's broken observation
+// distillation — the raw session JSONL transcripts are converted to markdown
+// and indexed directly. Source: ~/.local/share/rag/sessions/.
+func readSessionsCorpus() ([]CorpusItem, error) {
+	var root string
+	if d, err := os.UserHomeDir(); err == nil {
+		root = filepath.Join(d, ".local", "share", "rag", "sessions")
+	} else {
+		root = filepath.Join(".local", "share", "rag", "sessions")
+	}
+	files, err := WalkMarkdownFiles(root, nil)
+	if err != nil {
+		return nil, fmt.Errorf("walk sessions dir %s: %w", root, err)
+	}
+	var out []CorpusItem
+	for _, f := range files {
+		data, err := os.ReadFile(f)
+		if err != nil {
+			continue
+		}
+		fi, _ := os.Stat(f)
+		var mtime int64
+		if fi != nil {
+			mtime = fi.ModTime().Unix()
+		}
+		out = append(out, CorpusItem{
+			SourcePath: f,
+			Text:       string(data),
+			MTime:      mtime,
+			Corpus:     "sessions",
+			SHA256:     sha256Hex(data),
+		})
+	}
+	return out, nil
 }

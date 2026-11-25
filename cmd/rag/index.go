@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sync"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -16,11 +17,13 @@ import (
 
 func newIndexCmd() *cobra.Command {
 	var (
-		dryRun    bool
-		exclude   []string
-		modelPath string
-		storePath string
-		threads   int
+		dryRun     bool
+		exclude    []string
+		modelPath  string
+		storePath  string
+		threads    int
+		poolSize   int
+		embedTrace bool
 	)
 	cmd := &cobra.Command{
 		Use:   "index [corpus] [dir]",
@@ -78,7 +81,7 @@ Chunks are embedded via the in-process ONNX embedder (search_document: prefix).
 			}
 			items := []chunker.CorpusItem{}
 			for _, c := range corpora {
-				ci, err := chunker.ReadCorpus(c, root)
+				ci, err := chunker.ReadCorpusWithExcludes(c, root, exclude)
 				if err != nil {
 					return fmt.Errorf("read corpus %s: %w", c, err)
 				}
@@ -118,24 +121,44 @@ Chunks are embedded via the in-process ONNX embedder (search_document: prefix).
 				return indexWikiImages(cmd, items, st, indexedSHA, &skippedFiles, &changedFiles, &newChunks, start)
 			}
 
-			// Text embedder for all other corpora.
-			e, err := embedder.New(modelPath)
+			// Text embedder for all other corpora. A pool of independent
+			// sessions: indexing is serial per session, and a single 4-thread
+			// session leaves a 16-core box mostly idle. Each worker owns its own
+			// session; the ONNX env stays process-global and init-once.
+			// Measured (337-chunk file, 16 cores): workers=4 x threads=2 is the
+			// sweet spot — 50.5s vs 74.4s serial. More sessions contend on memory
+			// bandwidth; wider intra-op threads thrash. Override with --workers.
+			workers := poolSize
+			if workers <= 0 {
+				workers = 4
+			}
+			e, err := embedder.NewPool(modelPath, workers)
 			if err != nil {
 				return fmt.Errorf("load embedder: %w", err)
 			}
 			defer e.Close()
 
-			c := chunker.New(chunker.DefaultOptions())
+			// Files are embedded CONCURRENTLY (one pool session per worker) and
+			// written SERIALLY: sqlite has a single writer, and batching writes
+			// in the collecting goroutine keeps the existing UpsertChunk path
+			// untouched (correctness first; the ordering of writes is irrelevant
+			// because each source deletes-then-reinserts as a unit).
+			type fileJob struct {
+				item   chunker.CorpusItem
+				chunks []chunker.Chunk
+				vecs   [][]float32
+			}
 
-			for _, item := range items {
-				// Staleness: skip if unchanged since last index.
-				if prev, ok := indexedSHA[item.SourcePath]; ok && prev == item.SHA256 {
-					skippedFiles++
-					continue
-				}
+			jobs := make(chan chunker.CorpusItem)
+			results := make(chan fileJob, workers)
+			var wg sync.WaitGroup
+			var mu sync.Mutex // guards counters written by doChange
+
+			doChange := func(item chunker.CorpusItem) {
+				mu.Lock()
 				changedFiles++
-
-				// For wiki, chunk the file; for claude-mem/mempalace, chunk the item text.
+				mu.Unlock()
+				c := chunker.New(chunker.DefaultOptions())
 				var chunks []chunker.Chunk
 				var err error
 				if item.Corpus == "wiki" {
@@ -145,17 +168,78 @@ Chunks are embedded via the in-process ONNX embedder (search_document: prefix).
 				}
 				if err != nil {
 					fmt.Fprintf(cmd.ErrOrStderr(), "WARN: chunk %s: %v\n", item.SourcePath, err)
-					continue
+					return
 				}
-				// Delete old chunks for this source, then re-insert fresh ones.
-				if err := st.DeleteChunksBySource(item.SourcePath); err != nil {
-					return fmt.Errorf("delete stale %s: %w", item.SourcePath, err)
+				// Chunks of one file embed in PARALLEL across pool sessions —
+				// a single changed file (the common incremental case) previously
+				// embedded its chunks strictly serially, so pool size never
+				// helped the common case at all.
+				vecs := make([][]float32, len(chunks))
+				tEmb := time.Now()
+				idx := make(chan int)
+				var ewg sync.WaitGroup
+				for w := 0; w < workers; w++ {
+					ewg.Add(1)
+					go func() {
+						defer ewg.Done()
+						for i := range idx {
+							v, verr := e.EmbedDocument(chunks[i].Text)
+							if verr != nil {
+								fmt.Fprintf(cmd.ErrOrStderr(), "WARN: embed %s: %v\n", item.SourcePath, verr)
+								continue
+							}
+							vecs[i] = v
+						}
+					}()
 				}
-				for _, ch := range chunks {
-					vec, verr := e.EmbedDocument(ch.Text)
-					if verr != nil {
-						fmt.Fprintf(cmd.ErrOrStderr(), "WARN: embed %s: %v\n", item.SourcePath, verr)
+				for i := range chunks {
+					idx <- i
+				}
+				close(idx)
+				ewg.Wait()
+				if embedTrace {
+					fmt.Fprintf(cmd.ErrOrStderr(), "TRACE embed %s: chunks=%d %s\n",
+						item.SourcePath, len(chunks), time.Since(tEmb).Round(time.Millisecond))
+				}
+				results <- fileJob{item: item, chunks: chunks, vecs: vecs}
+			}
+
+			go func() {
+				defer close(jobs)
+				for _, item := range items {
+					if prev, ok := indexedSHA[item.SourcePath]; ok && prev == item.SHA256 {
+						mu.Lock()
+						skippedFiles++
+						mu.Unlock()
 						continue
+					}
+					jobs <- item
+				}
+			}()
+			for i := 0; i < workers; i++ {
+				wg.Add(1)
+				go func() {
+					defer wg.Done()
+					for item := range jobs {
+						doChange(item)
+					}
+				}()
+			}
+			go func() { wg.Wait(); close(results) }()
+
+			var firstErr error
+			var tWrite time.Duration
+			for job := range results {
+				tw := time.Now()
+				item := job.item
+				if err := st.DeleteChunksBySource(item.SourcePath); err != nil {
+					firstErr = fmt.Errorf("delete stale %s: %w", item.SourcePath, err)
+					break
+				}
+				for i, ch := range job.chunks {
+					vec := job.vecs[i]
+					if vec == nil {
+						continue // that chunk's embed failed; already warned
 					}
 					fmJSON, _ := chunker.MarshalFrontmatter(ch.Frontmatter)
 					sc := store.Chunk{
@@ -177,9 +261,46 @@ Chunks are embedded via the in-process ONNX embedder (search_document: prefix).
 						SourceCorpus: item.Corpus,
 					}
 					if err := st.UpsertChunk(sc); err != nil {
-						return fmt.Errorf("upsert %s: %w", item.SourcePath, err)
+						firstErr = fmt.Errorf("upsert %s: %w", item.SourcePath, err)
+						break
 					}
 					newChunks++
+				}
+				tWrite += time.Since(tw)
+				if firstErr != nil {
+					break
+				}
+			}
+			if firstErr != nil {
+				return firstErr
+			}
+			if embedTrace {
+				fmt.Fprintf(cmd.ErrOrStderr(), "TRACE store-write total: %s\n", tWrite.Round(time.Millisecond))
+			}
+
+			// Prune (wiki only): delete chunks for sources under this corpus
+			// that the walk no longer sees — deleted files or newly-excluded
+			// dirs. Without this, --exclude changes leave stale chunks in the
+			// store forever (the external-CVE dump regression: ~13k chunks at
+			// trust 1.0 polluting top-k retrieval).
+			pruned := 0
+			if corpus == "wiki" {
+				walked := map[string]bool{}
+				for _, it := range items {
+					walked[it.SourcePath] = true
+				}
+				entries, err := st.FileEntries(corpus)
+				if err != nil {
+					return fmt.Errorf("prune: read existing entries: %w", err)
+				}
+				for _, fe := range entries {
+					if walked[fe.SourcePath] {
+						continue
+					}
+					if err := st.DeleteChunksBySource(fe.SourcePath); err != nil {
+						return fmt.Errorf("prune %s: %w", fe.SourcePath, err)
+					}
+					pruned++
 				}
 			}
 
@@ -190,6 +311,9 @@ Chunks are embedded via the in-process ONNX embedder (search_document: prefix).
 			fmt.Fprintf(cmd.OutOrStdout(), "  files changed : %d\n", changedFiles)
 			fmt.Fprintf(cmd.OutOrStdout(), "  files skipped : %d (unchanged)\n", skippedFiles)
 			fmt.Fprintf(cmd.OutOrStdout(), "  chunks upserted: %d\n", newChunks)
+			if pruned > 0 {
+				fmt.Fprintf(cmd.OutOrStdout(), "  sources pruned: %d (no longer walked)\n", pruned)
+			}
 			fmt.Fprintf(cmd.OutOrStdout(), "  total chunks  : %d\n", count)
 			fmt.Fprintf(cmd.OutOrStdout(), "  corpus hash   : %s\n", corpusHash)
 			fmt.Fprintf(cmd.OutOrStdout(), "  model version : %s\n", e.ModelVersion())
@@ -201,6 +325,8 @@ Chunks are embedded via the in-process ONNX embedder (search_document: prefix).
 	cmd.Flags().StringVar(&modelPath, "model-path", "", "override embedder model directory (D-16)")
 	cmd.Flags().StringVar(&storePath, "store-path", "", "override vector store DB path")
 	cmd.Flags().IntVar(&threads, "threads", 0, "ORT intra-op threads (default 2; raise for throughput)")
+	cmd.Flags().BoolVar(&embedTrace, "trace-embed", false, "print per-file embed and store timings")
+	cmd.Flags().IntVar(&poolSize, "workers", 0, "parallel embed workers, one ORT session each (default: NumCPU/4)")
 	return cmd
 }
 

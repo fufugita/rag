@@ -8,6 +8,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"rag/internal/chunker"
 	"rag/internal/embedder"
 	"rag/internal/logbook"
 	"rag/internal/phase"
@@ -104,10 +105,21 @@ by default; --json for machine output (D-07).`,
 			fmt.Fprintf(cmd.OutOrStdout(), "  model version: %v\n", mvs)
 			fmt.Fprintf(cmd.OutOrStdout(), "  last indexed : %s\n", time.Unix(lastIndexed, 0).UTC().Format(time.RFC3339))
 			fmt.Fprintf(cmd.OutOrStdout(), "  per-corpus   :\n")
-			for _, cn := range []string{"wiki", "wiki-images", "claude-mem", "mempalace", "writeups", "cve"} {
+			// Iterate KnownCorpora so newly added corpora (e.g. sessions) show
+			// up without editing this list; fall back to whatever the store
+			// actually holds if a corpus is present but not in KnownCorpora.
+			seen := map[string]bool{}
+			for _, cn := range chunker.KnownCorpora {
+				seen[cn] = true
 				n := byCorpus[cn]
 				ch, _ := st.CorpusHash(cn)
 				fmt.Fprintf(cmd.OutOrStdout(), "    %-12s %6d chunks  hash=%s\n", cn, n, shortHash(ch))
+			}
+			for cn, n := range byCorpus {
+				if !seen[cn] {
+					ch, _ := st.CorpusHash(cn)
+					fmt.Fprintf(cmd.OutOrStdout(), "    %-12s %6d chunks  hash=%s\n", cn, n, shortHash(ch))
+				}
 			}
 			byMV, _ := st.CountByModelVersion()
 			if len(byMV) > 1 {

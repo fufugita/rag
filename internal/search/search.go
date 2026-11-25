@@ -6,7 +6,6 @@ package search
 
 import (
 	"fmt"
-	"sort"
 
 	"rag/internal/embedder"
 	"rag/internal/imgembed"
@@ -24,12 +23,18 @@ func Search(e *embedder.Embedder, st *store.Store, query string, k int, corpus .
 		filter = corpus[0]
 	}
 
-	// Drift check: model_version pinning.
+	// Drift check: model_version pinning. Only text-model chunks are compared
+	// against the text embedder — image chunks (SigLIP) live in a different
+	// embedding space and are served by SearchCrossModal, so they must not
+	// trip the guard.
 	all, err := st.GetAll(filter)
 	if err != nil {
 		return nil, err
 	}
 	for _, c := range all {
+		if c.ModelVersion == imgembed.ModelVersion {
+			continue // image chunk — different embedding space, not a drift
+		}
 		if c.ModelVersion != e.ModelVersion() {
 			return nil, fmt.Errorf(
 				"model_version drift: index has %q, running binary has %q; run `rag index` to re-embed before searching (quiet-criteria §6.2)",
@@ -88,11 +93,7 @@ func SearchCrossModal(ie *imgembed.ImageEmbedder, st *store.Store, query string,
 		score := cosineSim(vec, c.Vector)
 		hits = append(hits, store.Hit{Chunk: c, Score: score})
 	}
-	sort.Slice(hits, func(i, j int) bool { return hits[i].Score > hits[j].Score })
-	if len(hits) > k {
-		hits = hits[:k]
-	}
-	return hits, nil
+	return store.RankAndTruncate(hits, k), nil
 }
 
 // cosineSim computes cosine similarity between two vectors.

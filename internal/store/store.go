@@ -321,15 +321,42 @@ var DefaultTrustWeights = map[string]float64{
 	"wiki":        1.0,
 	"wiki-images": 0.98,
 	"writeups":    0.99,
-	"claude-mem":  0.98,
+	"claude-mem":  0.90, // 2026-10-13: was 0.98 pre-FIX-A when only 436 curated legacy rows were indexed. With 54k observations recallable, cm floods top-k; 0.90 (sessions-class) requires semantically-strong cm to displace wiki. Revisit with balanced eval set.
 	"cve":         0.97,
 	"mempalace":   0.95,
+	// sessions = raw session transcripts (verbose, conversational
+	// near-duplicates of wiki topics). Previously absent from this map, which
+	// silently granted full 1.0 trust — outranking curated wiki pages.
+	"sessions": 0.90,
+}
+
+// RankAndTruncate orders hits score-descending with chunk-ID-ascending as the
+// tie-break, then truncates to k (k<=0 means "no truncation" — callers that
+// need a default top-k must clamp k themselves before calling). The tie rule
+// is applied BEFORE truncation: sorting score-only and cutting first (the
+// pre-T6-E2 behavior) let an equal-score tie at the k/k+1 boundary be
+// resolved by unspecified slice order, so different runs could truncate
+// different chunks. Exported so ranking call sites (store.Search,
+// search.SearchCrossModal) share one rule.
+func RankAndTruncate(hits []Hit, k int) []Hit {
+	sort.SliceStable(hits, func(i, j int) bool {
+		if hits[i].Score != hits[j].Score {
+			return hits[i].Score > hits[j].Score
+		}
+		return hits[i].Chunk.ID < hits[j].Chunk.ID
+	})
+	if k > 0 && len(hits) > k {
+		hits = hits[:k]
+	}
+	return hits
 }
 
 // Search performs brute-force cosine k-NN over stored vectors, returning the
 // top-k hits by descending score (higher = more similar). corpus filters to
 // one source; empty/"all" searches everything. When weights is non-nil,
 // federated ranking applies the per-corpus multiplier to each score (3d).
+// Ranking is deterministic: score desc, then chunk-ID asc, before top-k
+// truncation (T6-E2).
 func (s *Store) Search(query []float32, k int, corpus []string, weights map[string]float64) ([]Hit, error) {
 	filter := ""
 	if len(corpus) > 0 {
@@ -353,11 +380,7 @@ func (s *Store) Search(query []float32, k int, corpus []string, weights map[stri
 		}
 		hits = append(hits, Hit{Chunk: c, Score: score})
 	}
-	sort.Slice(hits, func(i, j int) bool { return hits[i].Score > hits[j].Score })
-	if len(hits) > k {
-		hits = hits[:k]
-	}
-	return hits, nil
+	return RankAndTruncate(hits, k), nil
 }
 
 // cosine returns cosine similarity (dot product when both are L2-normalized).

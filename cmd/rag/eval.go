@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 
 	"github.com/spf13/cobra"
 
@@ -17,11 +18,14 @@ import (
 
 func newEvalCmd() *cobra.Command {
 	var (
-		setName   string
-		init      bool
-		report    bool
-		modelPath string
-		storePath string
+		setName      string
+		init         bool
+		report       bool
+		modelPath    string
+		storePath    string
+		receiptsPath string
+		replayPath   string
+		allowLegacy  bool
 	)
 	cmd := &cobra.Command{
 		Use:   "eval",
@@ -35,6 +39,20 @@ func newEvalCmd() *cobra.Command {
   rag eval --init              bootstrap a 20-query eval set at
                                ~/.local/share/rag/eval/<name>.jsonl (operator
                                labels relevant chunks manually).
+  rag eval --receipts <path>   additionally write per-query ranked scoring
+                               receipts (JSONL): query index/text, ranked chunk
+                               IDs, source paths, scores, per-query metrics.
+  rag eval --replay <path>     recompute metrics purely from a receipts file —
+                               no embedder, no store. Strict contract: the
+                               receipts must cover exactly the labeled queries
+                               (one each, no duplicates/missing/unlabeled),
+                               query text must match, and every receipt must
+                               carry the set fingerprint matching the current
+                               eval set (unbound receipts are rejected).
+  rag eval --replay <path> --allow-legacy
+                               explicitly accept UNBOUND (fingerprint-less)
+                               legacy receipts, waiving label binding.
+                               Diagnostics only — NEVER for gating.
 
 Eval set format (JSONL): {"query": "...", "expected_chunk_ids": [...],
 "expected_sources": [...]}`,
@@ -51,6 +69,13 @@ Eval set format (JSONL): {"query": "...", "expected_chunk_ids": [...],
 
 			setPath := filepath.Join(eval.DefaultEvalDir(), setName+".jsonl")
 
+			if receiptsPath != "" && replayPath != "" {
+				return fmt.Errorf("--receipts and --replay are mutually exclusive")
+			}
+			if allowLegacy && replayPath == "" {
+				return fmt.Errorf("--allow-legacy applies only to --replay")
+			}
+
 			if init {
 				return initEvalSet(cmd, setPath)
 			}
@@ -62,6 +87,41 @@ Eval set format (JSONL): {"query": "...", "expected_chunk_ids": [...],
 			}
 			if len(qs) == 0 {
 				return fmt.Errorf("eval set %s is empty; run `rag eval --init` first", setPath)
+			}
+
+			// Replay mode: recompute metrics from saved receipts — no embedder,
+			// no store. Same receipts in must yield the same metrics out.
+			if replayPath != "" {
+				receipts, err := eval.LoadReceipts(replayPath)
+				if err != nil {
+					return fmt.Errorf("load receipts %s: %w", replayPath, err)
+				}
+				if allowLegacy {
+					// Diagnostic-only: a legacy unbound replay can NEVER be a
+					// gate. Metrics are printed for inspection but the run
+					// always exits nonzero (exit 3), even when the numbers
+					// would pass thresholds — a passing diagnostic must be
+					// indistinguishable from a failing one in exit status.
+					diag, err := eval.ReplayReceiptsLegacyUnbound(qs, receipts)
+					if err != nil {
+						return err
+					}
+					fmt.Fprintln(cmd.ErrOrStderr(), diag.Warning)
+					printEvalMetrics(cmd, setName, len(qs), diag.Metrics)
+					fmt.Fprintf(cmd.OutOrStdout(), "  replayed from : %s (%d receipts)\n", replayPath, len(receipts))
+					fmt.Fprintln(cmd.OutOrStdout(), "  verdict       : DIAGNOSTIC-ONLY (unbound legacy replay) — NOT A GATE")
+					os.Exit(3)
+				}
+				metrics, err := eval.ReplayReceipts(qs, receipts)
+				if err != nil {
+					return err
+				}
+				printEvalMetrics(cmd, setName, len(qs), metrics)
+				fmt.Fprintf(cmd.OutOrStdout(), "  replayed from : %s (%d receipts)\n", replayPath, len(receipts))
+				if !metrics.Passed() {
+					os.Exit(1)
+				}
+				return nil
 			}
 
 			// Search-backed resultsFor.
@@ -84,23 +144,22 @@ Eval set format (JSONL): {"query": "...", "expected_chunk_ids": [...],
 				return hitsToEvalResults(hits), nil
 			}
 
-			metrics, err := eval.Eval(qs, resultsFor)
+			metrics, receipts, err := eval.EvalWithReceipts(qs, resultsFor)
 			if err != nil {
 				return err
 			}
 
+			if receiptsPath != "" {
+				if err := eval.WriteReceipts(receiptsPath, receipts); err != nil {
+					return fmt.Errorf("write receipts %s: %w", receiptsPath, err)
+				}
+				fmt.Fprintf(cmd.OutOrStdout(), "receipts: %d scored queries -> %s\n", len(receipts), receiptsPath)
+			}
+
 			if report {
-				printEvalReport(cmd, qs, resultsFor, metrics)
+				printEvalReport(cmd, qs, receipts, metrics)
 			} else {
-				fmt.Fprintf(cmd.OutOrStdout(), "eval set: %s (%d queries)\n", setName, len(qs))
-				fmt.Fprintf(cmd.OutOrStdout(), "  Precision@5  : %.3f (min %.2f) %s\n",
-					metrics.PrecisionAt5, eval.PrecisionAt5Min, passMark(metrics.PrecisionAt5, eval.PrecisionAt5Min))
-				fmt.Fprintf(cmd.OutOrStdout(), "  MRR          : %.3f (min %.2f) %s\n",
-					metrics.MRR, eval.MRRMin, passMark(metrics.MRR, eval.MRRMin))
-				fmt.Fprintf(cmd.OutOrStdout(), "  nDCG@10      : %.3f (min %.2f) %s\n",
-					metrics.NDCGAt10, eval.NDCGAt10Min, passMark(metrics.NDCGAt10, eval.NDCGAt10Min))
-				fmt.Fprintf(cmd.OutOrStdout(), "  Recall@10    : %.3f (min %.2f) %s\n",
-					metrics.RecallAt10, eval.RecallAt10Min, passMark(metrics.RecallAt10, eval.RecallAt10Min))
+				printEvalMetrics(cmd, setName, len(qs), metrics)
 			}
 
 			if !metrics.Passed() {
@@ -114,6 +173,9 @@ Eval set format (JSONL): {"query": "...", "expected_chunk_ids": [...],
 	cmd.Flags().BoolVar(&report, "report", false, "human-readable report with per-query detail")
 	cmd.Flags().StringVar(&modelPath, "model-path", "", "override model directory")
 	cmd.Flags().StringVar(&storePath, "store-path", "", "override store DB path")
+	cmd.Flags().StringVar(&receiptsPath, "receipts", "", "write per-query ranked scoring receipts (JSONL) to this path")
+	cmd.Flags().StringVar(&replayPath, "replay", "", "recompute metrics from a receipts file (no embedder/store); mutually exclusive with --receipts")
+	cmd.Flags().BoolVar(&allowLegacy, "allow-legacy", false, "with --replay only: accept UNBOUND (fingerprint-less) legacy receipts, explicitly waiving label binding. Non-gating; diagnostics on pre-fingerprint files only.")
 	return cmd
 }
 
@@ -155,11 +217,21 @@ func initEvalSet(cmd *cobra.Command, setPath string) error {
 	return nil
 }
 
-// hitsToEvalResults converts store hits to eval.Results (ranked).
+// hitsToEvalResults converts store hits to eval.Results (ranked). The store's
+// SQL ranking has no secondary tie key, so equal-score hits arrive in
+// unspecified row order; a stable chunk-ID tie-break here makes the eval input
+// ordering — and therefore the metrics — reproducible across runs (T6-E1).
 func hitsToEvalResults(hits []store.Hit) []eval.Result {
-	out := make([]eval.Result, len(hits))
-	for i, h := range hits {
-		out[i] = eval.Result{ChunkID: h.Chunk.ID, SourcePath: h.Chunk.SourcePath}
+	sorted := append([]store.Hit(nil), hits...)
+	sort.SliceStable(sorted, func(i, j int) bool {
+		if sorted[i].Score != sorted[j].Score {
+			return sorted[i].Score > sorted[j].Score
+		}
+		return sorted[i].Chunk.ID < sorted[j].Chunk.ID
+	})
+	out := make([]eval.Result, len(sorted))
+	for i, h := range sorted {
+		out[i] = eval.Result{ChunkID: h.Chunk.ID, SourcePath: h.Chunk.SourcePath, Score: h.Score}
 	}
 	return out
 }
@@ -178,20 +250,31 @@ func verdict(m eval.Metrics) string {
 	return "THRESHOLDS MISSED"
 }
 
-// printEvalReport writes a per-query human-readable report.
-func printEvalReport(cmd *cobra.Command, qs []eval.Query, resultsFor func(eval.Query) ([]eval.Result, error), m eval.Metrics) {
-	fmt.Fprintf(cmd.OutOrStdout(), "=== Eval report (%d queries) ===\n", len(qs))
-	for i, q := range qs {
-		results, err := resultsFor(q)
-		if err != nil {
-			fmt.Fprintf(cmd.OutOrStdout(), "%2d. %-50s ERROR: %v\n", i+1, q.Query, err)
-			continue
-		}
+// printEvalMetrics prints the standard four-metric summary with thresholds.
+func printEvalMetrics(cmd *cobra.Command, setName string, nQueries int, m eval.Metrics) {
+	fmt.Fprintf(cmd.OutOrStdout(), "eval set: %s (%d queries)\n", setName, nQueries)
+	fmt.Fprintf(cmd.OutOrStdout(), "  Precision@5  : %.3f (min %.2f) %s\n",
+		m.PrecisionAt5, eval.PrecisionAt5Min, passMark(m.PrecisionAt5, eval.PrecisionAt5Min))
+	fmt.Fprintf(cmd.OutOrStdout(), "  MRR          : %.3f (min %.2f) %s\n",
+		m.MRR, eval.MRRMin, passMark(m.MRR, eval.MRRMin))
+	fmt.Fprintf(cmd.OutOrStdout(), "  nDCG@10      : %.3f (min %.2f) %s\n",
+		m.NDCGAt10, eval.NDCGAt10Min, passMark(m.NDCGAt10, eval.NDCGAt10Min))
+	fmt.Fprintf(cmd.OutOrStdout(), "  Recall@10    : %.3f (min %.2f) %s\n",
+		m.RecallAt10, eval.RecallAt10Min, passMark(m.RecallAt10, eval.RecallAt10Min))
+}
+
+// printEvalReport writes a per-query human-readable report from the captured
+// receipts — the same ranked slices that produced the metrics, not a separate
+// re-search (T6-E1: displayed examples must be exact scoring evidence).
+func printEvalReport(cmd *cobra.Command, qs []eval.Query, receipts []eval.Receipt, m eval.Metrics) {
+	fmt.Fprintf(cmd.OutOrStdout(), "=== Eval report (%d queries, %d scored) ===\n", len(qs), len(receipts))
+	for _, r := range receipts {
 		var top []string
-		for _, r := range results[:min(3, len(results))] {
-			top = append(top, filepath.Base(r.SourcePath))
+		for _, res := range r.Results[:min(3, len(r.Results))] {
+			top = append(top, filepath.Base(res.SourcePath))
 		}
-		fmt.Fprintf(cmd.OutOrStdout(), "%2d. %-50s top3=%v\n", i+1, q.Query, top)
+		fmt.Fprintf(cmd.OutOrStdout(), "%2d. %-50s top3=%v P@5=%.2f MRR=%.3f nDCG=%.3f R@10=%.3f\n",
+			r.QueryIndex+1, r.Query, top, r.Metrics.PrecisionAt5, r.Metrics.MRR, r.Metrics.NDCGAt10, r.Metrics.RecallAt10)
 	}
 	fmt.Fprintf(cmd.OutOrStdout(), "\n  Precision@5  : %.3f\n", m.PrecisionAt5)
 	fmt.Fprintf(cmd.OutOrStdout(), "  MRR          : %.3f\n", m.MRR)

@@ -1,6 +1,7 @@
 package chunker
 
 import (
+	"database/sql"
 	"os"
 	"path/filepath"
 	"strings"
@@ -155,5 +156,127 @@ func TestReadCorpusMemPalace(t *testing.T) {
 		if it.Corpus != "mempalace" {
 			t.Errorf("corpus = %q", it.Corpus)
 		}
+	}
+}
+
+// TestReadCorpusassistantMemComposition builds a synthetic claude-mem DB with
+// every field-combination fixture and asserts the FIX A rev2 composition
+// rules: narrative primary, facts appended when both present, text as legacy
+// fallback only, title as prefix only (never a body source).
+// Gate required by the 2026-10-13 cross-review (GPT) before T6 promotion.
+func TestReadCorpusassistantMemComposition(t *testing.T) {
+	dir := t.TempDir()
+	// claudeMemDBPath() resolves to $HOME/.claude-mem/claude-mem.db
+	if err := os.MkdirAll(filepath.Join(dir, ".claude-mem"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	dbPath := filepath.Join(dir, ".claude-mem", "claude-mem.db")
+	db, err := sql.Open("sqlite", dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	schema := `CREATE TABLE observations (
+		id INTEGER PRIMARY KEY AUTOINCREMENT,
+		project TEXT NOT NULL,
+		text TEXT, type TEXT NOT NULL, title TEXT, subtitle TEXT,
+		facts TEXT, narrative TEXT,
+		created_at TEXT NOT NULL,
+		created_at_epoch INTEGER NOT NULL)`
+	if _, err := db.Exec(schema); err != nil {
+		t.Fatal(err)
+	}
+	fixtures := []struct {
+		name      string
+		title     string
+		narrative string
+		facts     string
+		text      string
+		wantBody  string // expected body BEFORE title prefix
+	}{
+		// F1: narrative + facts both present -> facts appended (52,900 rows in prod)
+		{"narr+facts", "T1", "the narrative", `["fact-a","fact-b"]`, "", "the narrative\n\n[\"fact-a\",\"fact-b\"]"},
+		// F2: narrative only
+		{"narr-only", "T2", "just narrative", "", "", "just narrative"},
+		// F3: facts only (no narrative)
+		{"facts-only", "T3", "", `["only-fact"]`, "", `["only-fact"]`},
+		// F4: legacy text body, empty narrative/facts, nonempty title.
+		// rev1 COALESCE(title,...) masked this body; rev2 must surface text.
+		{"legacy-text-with-title", "Session: x", "", "", "the real legacy body", "the real legacy body"},
+		// F5: legacy text body, no title at all
+		{"legacy-text-no-title", "", "", "", "untitled legacy", "untitled legacy"},
+		// F6: everything empty -> must be EXCLUDED (no zero-content items)
+		{"all-empty", "", "", "", "", ""},
+		// F7: title-ONLY row (no narrative/facts/text). POLICY: indexed —
+		// titles are substantive one-line summaries (verified in production
+		// data); a bare title is still recallable signal. Distinct from F6.
+		// Production DB currently has ZERO such rows; this defines future
+		// behavior explicitly. (Cross-review request #4, 2026-10-13.)
+		{"title-only", "A meaningful one-line summary", "", "", "", "A meaningful one-line summary"},
+	}
+	for _, f := range fixtures {
+		if _, err := db.Exec(`INSERT INTO observations (project, text, type, title, facts, narrative, created_at, created_at_epoch)
+			VALUES (?, ?, 'manual', ?, ?, ?, '2026-10-13T00:00:00Z', 0)`,
+			"testproj", f.text, f.title, f.facts, f.narrative); err != nil {
+			t.Fatal(err)
+		}
+	}
+	db.Close()
+
+	// Point the reader at the synthetic DB via HOME override.
+	oldHome := os.Getenv("HOME")
+	os.Setenv("HOME", dir)
+	defer os.Setenv("HOME", oldHome)
+
+	items, err := ReadCorpus("claude-mem", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	byTitle := map[string]CorpusItem{}
+	for _, it := range items {
+		// first line of Text is the title prefix when a title exists
+		firstLine := strings.SplitN(it.Text, "\n", 2)[0]
+		byTitle[firstLine] = it
+	}
+	for _, f := range fixtures {
+		if f.name == "all-empty" {
+			continue
+		}
+		var got CorpusItem
+		var found bool
+		for _, it := range items {
+			if strings.Contains(it.Text, f.wantBody) {
+				got, found = it, true
+				break
+			}
+		}
+		if !found {
+			t.Errorf("%s: body %q not found in any item", f.name, f.wantBody)
+			continue
+		}
+		// body must appear; and for F4 the title must NOT have replaced the body
+		if f.name == "legacy-text-with-title" {
+			if !strings.Contains(got.Text, "the real legacy body") {
+				t.Errorf("F4 legacy body masked — got: %q", got.Text)
+			}
+			if !strings.HasPrefix(got.Text, "Session: x") {
+				t.Errorf("F4 title prefix missing — got: %q", got.Text)
+			}
+		}
+		if f.name == "narr+facts" {
+			if !strings.Contains(got.Text, "the narrative") || !strings.Contains(got.Text, "fact-a") {
+				t.Errorf("F1 narrative+facts composition lost a field — got: %q", got.Text)
+			}
+		}
+	}
+	// F6: all-empty must not produce an item
+	for _, it := range items {
+		if strings.TrimSpace(it.Text) == "" {
+			t.Error("F6: empty-content item was indexed")
+		}
+	}
+	// 6 fixtures with content (incl. title-only), 1 excluded
+	if len(items) != 6 {
+		t.Errorf("items = %d, want 6 (all-empty excluded)", len(items))
 	}
 }

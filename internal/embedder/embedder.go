@@ -220,6 +220,12 @@ func (e *Embedder) embed(prefixed string) ([]float32, error) {
 	// made ORT compute 256-length attention even for 7-token inputs — ~225ms
 	// instead of 16ms. Exact length is fast; the mask-length guard in Encode
 	// prevents the ids/attention divergence that caused the earlier panic.)
+	//
+	// MEASURED 2026-11-20 (leak hypothesis tested, NOT confirmed): 4x the work
+	// (40 -> 160 files, 150 -> 600 chunks) left peak RSS flat at ~783MB, so the
+	// tensors built per call are NOT leaking. 783MB is the ONNX session's own
+	// arena (two pool sessions => two arenas; check `rag index --workers N` RSS
+	// before raising the pool size on a small machine).
 	if err := e.sess.Run(
 		[]onnxruntime.Value{inputIDs, attMask, ttIDs},
 		[]onnxruntime.Value{outTensor},
