@@ -138,6 +138,49 @@ CREATE INDEX IF NOT EXISTS idx_chunks_corpus ON chunks(source_corpus);
 	if _, err := s.db.Exec(indexes); err != nil {
 		return fmt.Errorf("migrate indexes: %w", err)
 	}
+
+	// Lexical index (FTS5) beside the vectors, for hybrid retrieval.
+	//
+	// External-content FTS: the table stores no copy of the text, it reads
+	// chunks through the documented `content=` interface, so this costs an
+	// index, not a second corpus. The three triggers keep it in sync — with
+	// external content they are REQUIRED, not an optimisation: a plain
+	// INSERT/UPDATE/DELETE on chunks does not touch the FTS index, and a
+	// stale index returns rows whose text no longer matches.
+	//
+	// The `rebuild` command is idempotent and safe on an existing DB: it
+	// re-reads chunks and regenerates the whole FTS index. Running it on
+	// every migrate costs seconds on 24k chunks and removes the class of bug
+	// where a crashed backfill leaves the index short.
+	const fts = `
+CREATE VIRTUAL TABLE IF NOT EXISTS chunks_fts USING fts5(
+    text, section, linked_pages,
+    content='chunks', content_rowid='rowid',
+    tokenize='unicode61 remove_diacritics 2'
+);
+CREATE TRIGGER IF NOT EXISTS chunks_fts_ai AFTER INSERT ON chunks BEGIN
+    INSERT INTO chunks_fts(rowid, text, section, linked_pages)
+    VALUES (new.rowid, new.text, new.section, new.linked_pages);
+END;
+CREATE TRIGGER IF NOT EXISTS chunks_fts_ad AFTER DELETE ON chunks BEGIN
+    INSERT INTO chunks_fts(chunks_fts, rowid, text, section, linked_pages)
+    VALUES ('delete', old.rowid, old.text, old.section, old.linked_pages);
+END;
+CREATE TRIGGER IF NOT EXISTS chunks_fts_au AFTER UPDATE ON chunks BEGIN
+    INSERT INTO chunks_fts(chunks_fts, rowid, text, section, linked_pages)
+    VALUES ('delete', old.rowid, old.text, old.section, old.linked_pages);
+    INSERT INTO chunks_fts(rowid, text, section, linked_pages)
+    VALUES (new.rowid, new.text, new.section, new.linked_pages);
+END;
+`
+	if _, err := s.db.Exec(fts); err != nil {
+		return fmt.Errorf("migrate fts: %w", err)
+	}
+	// Backfill. `rebuild` is a no-op cost on an empty table and the only
+	// correct way to populate external-content FTS for rows that already exist.
+	if _, err := s.db.Exec(`INSERT INTO chunks_fts(chunks_fts) VALUES ('rebuild')`); err != nil {
+		return fmt.Errorf("migrate fts rebuild: %w", err)
+	}
 	return nil
 }
 
