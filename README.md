@@ -81,7 +81,7 @@ Register it as `rag` with any MCP client. It exposes one tool:
 
 | tool | arguments | returns |
 |---|---|---|
-| `rag_search` | `query` (required), `top_k` (1–20, default 5), `corpus` (`all`/`wiki`/`writeups`/`cve`/`claude-mem`/`sessions`) | ranked candidates with source path, section, score and a snippet |
+| `rag_search` | `query` (required), `top_k` (1–20, default 5), `corpus` (`all`/`wiki`/`writeups`/`cve`/`external-cves`/`claude-mem`/`sessions`) | ranked candidates with source path, section, score and a snippet |
 
 The server is read-only: it never indexes or writes to the store. It shells out
 to `rag query`, so it shares the binary's model-version pinning, its logbook and
@@ -91,6 +91,20 @@ its behaviour.
 Session transcripts are 39% of the index, duplicate what the wiki already says,
 and are already served better by a dedicated session-memory tool; they remain
 reachable with `corpus: sessions`.
+
+**What gets indexed, and when.** Four jobs keep the store current:
+
+| job | schedule | corpus |
+|---|---|---|
+| `rag-update-wiki` | daily 04:30 | wiki — picks up new pages, edits and deletions |
+| `rag-update-memory` | daily 04:50 | claude-mem observations, read from its sqlite database |
+| `rag-refresh-external` | Sunday 03:25 | fetches NVD/OSV/CISA-KEV/ExploitDB/GHSA into the vault, then indexes `external-cves` |
+| `rag index all` | manual | every corpus, in one pass |
+
+`external-cves` is generated threat-feed data, so it carries a 0.90 trust
+weight and the wiki walk excludes its directory: feed files should inform an
+answer without displacing curated notes. It is fetched weekly, so between
+refreshes it is at most seven days behind.
 
 **When to reach for it.** Conceptual or cross-corpus questions — "what do I know
 about X", "have I seen this before" — where the answer could be in notes,

@@ -280,3 +280,61 @@ func TestReadCorpusassistantMemComposition(t *testing.T) {
 		t.Errorf("items = %d, want 6 (all-empty excluded)", len(items))
 	}
 }
+
+// The refresh script passes the converted dump's directory directly, and an
+// earlier version of this reader ignored that argument in favour of
+// RAG_WIKI_ROOT — indexing an empty directory while reporting success.
+func TestReadExternalCVEsCorpus_ArgumentWins(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "GHSA-test.md"), []byte("# Advisory\nbody text"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// A wiki root that would point somewhere else entirely.
+	t.Setenv("RAG_WIKI_ROOT", t.TempDir())
+
+	items, err := ReadCorpusWithExcludes("external-cves", dir, nil)
+	if err != nil {
+		t.Fatalf("read: %v", err)
+	}
+	if len(items) != 1 {
+		t.Fatalf("the directory argument must be used, got %d items", len(items))
+	}
+	if items[0].Corpus != "external-cves" {
+		t.Fatalf("corpus = %q, want external-cves (it must not merge into wiki)", items[0].Corpus)
+	}
+}
+
+// Falling back to <wiki>/concepts/external-cves when no directory is given.
+func TestReadExternalCVEsCorpus_FallsBackToWikiRoot(t *testing.T) {
+	wiki := t.TempDir()
+	dir := filepath.Join(wiki, "concepts", "external-cves")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "CVE-2026-1.md"), []byte("# cve"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("RAG_WIKI_ROOT", wiki)
+	t.Setenv("RAG_EXTERNAL_CVES_ROOT", "")
+
+	items, err := ReadCorpusWithExcludes("external-cves", "", nil)
+	if err != nil {
+		t.Fatalf("read: %v", err)
+	}
+	if len(items) != 1 {
+		t.Fatalf("expected the concept-dir fallback to find 1 item, got %d", len(items))
+	}
+}
+
+// Before the first refresh the directory does not exist. That is a normal
+// state, not an error — an error here would fail `index all` on a fresh host.
+func TestReadExternalCVEsCorpus_MissingDirIsEmptyNotError(t *testing.T) {
+	t.Setenv("RAG_WIKI_ROOT", t.TempDir())
+	items, err := ReadCorpusWithExcludes("external-cves", "", nil)
+	if err != nil {
+		t.Fatalf("a missing feed directory must not be an error: %v", err)
+	}
+	if len(items) != 0 {
+		t.Fatalf("expected 0 items, got %d", len(items))
+	}
+}
