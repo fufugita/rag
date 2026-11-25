@@ -74,9 +74,9 @@ func TestToMatchExpr_QuotesAndDropsNoise(t *testing.T) {
 		"JWT alg none key confusion": `"JWT" AND "alg" AND "none" AND "key" AND "confusion"`,
 		"IntentClaimTTL":             `"IntentClaimTTL"`,
 		`he said "hi"`:               `"he" AND "said" AND "hi"`,
-		"a b c":                      "",                       // all shorter than 2 runes
-		"   ":                        "",                       // whitespace
-		"GHSA-fq7j-8hxj-jfqh":        `"GHSA-fq7j-8hxj-jfqh"`,  // identifiers survive intact
+		"a b c":                      "",                      // all shorter than 2 runes
+		"   ":                        "",                      // whitespace
+		"GHSA-fq7j-8hxj-jfqh":        `"GHSA-fq7j-8hxj-jfqh"`, // identifiers survive intact
 		"NEAR(foo bar)":              `"NEAR" AND "foo" AND "bar"`,
 	}
 	for in, want := range cases {
@@ -98,9 +98,13 @@ func TestLooksLikeIdentifier(t *testing.T) {
 	no := []string{"how does nmap detect service versions", "memory layers and session memory stack",
 		"pentest report writing structure", "sliver C2 setup playbook", "canary rules of engagement"}
 	for _, q := range yes {
-		if !looksLikeIdentifier(q) { t.Errorf("expected identifier-shaped: %q", q) }
+		if !looksLikeIdentifier(q) {
+			t.Errorf("expected identifier-shaped: %q", q)
+		}
 	}
 	for _, q := range no {
-		if looksLikeIdentifier(q) { t.Errorf("expected prose: %q", q) }
+		if looksLikeIdentifier(q) {
+			t.Errorf("expected prose: %q", q)
+		}
 	}
 }

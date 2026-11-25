@@ -1,0 +1,20 @@
+{"query": "how does nmap detect service versions", "expected_chunk_ids": null, "expected_sources": ["email-and-tls-recon", "recon-pipeline", "tooling", "runtime-toolchain"]}
+{"query": "memory layers and session memory stack", "expected_chunk_ids": null, "expected_sources": ["memory-layers", "hot", "methodology"]}
+{"query": "sliver C2 setup playbook", "expected_chunk_ids": null, "expected_sources": ["sliver-c2-setup", "sliver", "c2lab"]}
+{"query": "pentest report writing structure", "expected_chunk_ids": null, "expected_sources": ["vulnreport", "compliance-grc", "pentest-automation"]}
+{"query": "canary rules of engagement", "expected_chunk_ids": null, "expected_sources": ["canary", "workflow-and-rules", "engagement"]}
+{"query": "tooling runtime inventory", "expected_chunk_ids": null, "expected_sources": ["tooling", "runtime-toolchain", "mcp-fleet"]}
+{"query": "manual cron trigger workflow", "expected_chunk_ids": null, "expected_sources": ["manual-cron-trigger", "workflow-and-rules", "automation"]}
+{"query": "vault federation registry", "expected_chunk_ids": null, "expected_sources": ["vault-registry", "secondbrain"]}
+{"query": "PARA method knowledge management", "expected_chunk_ids": null, "expected_sources": ["para-method", "methodology", "knowledge"]}
+{"query": "offensive security methodology", "expected_chunk_ids": null, "expected_sources": ["recon-skills", "osint-arsenal", "offensive", "pentest"]}
+{"query": "reconnaissance pipeline for pentests", "expected_chunk_ids": null, "expected_sources": ["pentest-automation", "recon", "pentest-ai-agents"]}
+{"query": "lab environment setup", "expected_chunk_ids": null, "expected_sources": ["lab", "c2lab", "c2lab-lab-net"]}
+{"query": "audit findings and lint results", "expected_chunk_ids": null, "expected_sources": ["review", "lint", "audit", "compliance"]}
+{"query": "mempalace knowledge graph", "expected_chunk_ids": null, "expected_sources": ["mempalace", "mempalace-setup", "mempalace-c2lab"]}
+{"query": "project automation pentest", "expected_chunk_ids": null, "expected_sources": ["pentest-automation", "automation", "pentest"]}
+{"query": "entity notes for security tools", "expected_chunk_ids": null, "expected_sources": ["mempalace", "offensive", "security", "tooling"]}
+{"query": "playbook for reproducing tool configs", "expected_chunk_ids": null, "expected_sources": ["claude-skills", "runtime-toolchain", "tooling"]}
+{"query": "sources bibliography research", "expected_chunk_ids": null, "expected_sources": ["index", "research", "sources"]}
+{"query": "areas of responsibility", "expected_chunk_ids": null, "expected_sources": ["methodology", "soc-blue-team", "compliance"]}
+{"query": "workflow rules and constraints", "expected_chunk_ids": null, "expected_sources": ["workflow-and-rules", "rules", "manual-cron-trigger"]}

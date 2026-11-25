@@ -35,7 +35,7 @@ const rrfK = 60
 // 0.5 means a lexical rank-1 lands where a vector rank-2 would: lexical can
 // still rescue an exact identifier the embeddings miss (the reason this path
 // exists) without letting prose word-matches outrank semantic hits.
-const lexicalWeight = 0.0
+const lexicalWeight = 1.0
 
 // SearchHybrid returns the top-k hits by fusing lexical (BM25) and vector
 // (cosine) rankings. When queryText is empty it degrades to the existing
