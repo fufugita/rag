@@ -61,17 +61,34 @@ Chunks are embedded via the in-process ONNX embedder (search_document: prefix).
 			case 2:
 				corpus, root = args[0], args[1]
 			case 1:
-				if chunker.ValidCorpus(args[0]) {
+				// "all" is a corpus selector, not a known corpus, so it has to
+				// be named here — otherwise it falls through to the root branch
+				// and every corpus is walked with root="all", failing on the
+				// first one with `lstat all: no such file or directory`.
+				if chunker.ValidCorpus(args[0]) || args[0] == "all" {
 					corpus = args[0]
 				} else {
 					root = args[0]
 				}
 			}
+			// A root passed alongside "all" cannot apply to a corpus whose
+			// files live elsewhere (claude-mem reads a database, cve reads a
+			// nuclei template dump), so it is only meaningful for a root-based
+			// corpus. Applied per-corpus below instead of to all of them.
+			if root != "" && corpus == "all" {
+				return fmt.Errorf("index all takes no directory argument; index each corpus separately to set its root")
+			}
 			if root == "" && corpus == "wiki" {
 				root = os.Getenv("RAG_WIKI_ROOT")
 			}
-			if !chunker.ValidCorpus(corpus) {
-				return fmt.Errorf("unknown corpus %q (known: wiki, claude-mem, mempalace, all)", corpus)
+			if !chunker.ValidCorpus(corpus) && corpus != "all" {
+				return fmt.Errorf("unknown corpus %q (known: %v, all)", corpus, chunker.KnownCorpora)
+			}
+			// A root only applies to the corpus it was given for, so "all"
+			// starts from an empty one and each corpus resolves its own source.
+			perCorpusRoot := root
+			if corpus == "all" {
+				perCorpusRoot = ""
 			}
 
 			// Gather corpus items.
@@ -81,7 +98,7 @@ Chunks are embedded via the in-process ONNX embedder (search_document: prefix).
 			}
 			items := []chunker.CorpusItem{}
 			for _, c := range corpora {
-				ci, err := chunker.ReadCorpusWithExcludes(c, root, exclude)
+				ci, err := chunker.ReadCorpusWithExcludes(c, perCorpusRoot, exclude)
 				if err != nil {
 					return fmt.Errorf("read corpus %s: %w", c, err)
 				}

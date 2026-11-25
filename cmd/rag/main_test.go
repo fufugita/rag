@@ -143,3 +143,45 @@ func TestPhasePromoteNeedsAck(t *testing.T) {
 		t.Fatal("promotion without --phase-ack should error")
 	}
 }
+
+// `rag index all` used to walk every corpus with root="all", because "all" is
+// not a known corpus and so fell through to the bare-directory branch. The run
+// died on the first corpus with `lstat all: no such file or directory`, leaving
+// whichever corpora were never reached stale — which is how claude-mem sat four
+// months behind while the daily wiki job looked healthy.
+func TestIndexAllIsACorpusSelectorNotADirectory(t *testing.T) {
+	// The parser must accept "all" without demanding a directory. Reaching the
+	// "no items" path proves it got past validation and started reading.
+	cmd := newIndexCmd()
+	buf := &bytes.Buffer{}
+	cmd.SetOut(buf)
+	cmd.SetErr(buf)
+	cmd.SetArgs([]string{"all", "--dry-run", "--store-path", t.TempDir() + "/none.db"})
+
+	err := cmd.Execute()
+	if err != nil && strings.Contains(err.Error(), "lstat all") {
+		t.Fatalf("index all treated \"all\" as a directory: %v", err)
+	}
+	if err != nil && strings.Contains(err.Error(), "unknown corpus") {
+		t.Fatalf("index all rejected the \"all\" selector: %v", err)
+	}
+}
+
+// A directory alongside "all" cannot apply to every corpus: claude-mem reads a
+// database and cve reads a nuclei dump, so there is no root to give them. It is
+// rejected rather than silently ignored.
+func TestIndexAllRejectsDirectoryArgument(t *testing.T) {
+	cmd := newIndexCmd()
+	buf := &bytes.Buffer{}
+	cmd.SetOut(buf)
+	cmd.SetErr(buf)
+	cmd.SetArgs([]string{"all", "/tmp/somewhere", "--dry-run"})
+
+	err := cmd.Execute()
+	if err == nil {
+		t.Fatal("index all with a directory should be rejected")
+	}
+	if !strings.Contains(err.Error(), "takes no directory") {
+		t.Fatalf("unexpected error: %v", err)
+	}
+}

@@ -177,7 +177,7 @@ func tools() []map[string]any {
 					},
 					"corpus": map[string]any{
 						"type": "string",
-						"enum": []string{"all", "wiki", "writeups", "cve", "claude-mem", "sessions"},
+						"enum": []string{"all", "wiki", "writeups", "cve", "external-cves", "claude-mem", "sessions"},
 						"description": "Restrict to one corpus. Default 'all' (everything except sessions, " +
 							"which duplicate what the deja tool already covers).",
 					},

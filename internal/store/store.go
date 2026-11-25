@@ -390,6 +390,12 @@ var DefaultTrustWeights = map[string]float64{
 	// near-duplicates of wiki topics). Previously absent from this map, which
 	// silently granted full 1.0 trust — outranking curated wiki pages.
 	"sessions": 0.90,
+	// external-cves = generated threat-feed markdown (NVD, OSV, CISA KEV,
+	// ExploitDB, GHSA). High volume — 5,767 files and growing weekly — and
+	// programmatically written, so it should inform an answer but not displace
+	// the operator's curated notes. Same class as sessions. Previously these
+	// files were excluded from the index entirely, so they never ranked at all.
+	"external-cves": 0.90,
 }
 
 // RankAndTruncate orders hits score-descending with chunk-ID-ascending as the

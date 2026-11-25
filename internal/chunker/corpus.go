@@ -27,7 +27,12 @@ type CorpusItem struct {
 }
 
 // KnownCorpora is the set of indexable corpus names.
-var KnownCorpora = []string{"wiki", "wiki-images", "claude-mem", "mempalace", "writeups", "cve", "sessions"}
+//
+// mempalace is deliberately absent: it was decommissioned (CLAUDE.md: do not
+// reference mempalace tools) and its database no longer opens, so listing it
+// here made `rag index all` abort on it. readMemPalaceCorpus is kept so a
+// revival is a one-line change; add the name back here when its data returns.
+var KnownCorpora = []string{"wiki", "wiki-images", "claude-mem", "writeups", "cve", "sessions", "external-cves"}
 
 // ValidCorpus reports whether name is a known corpus.
 func ValidCorpus(name string) bool {
@@ -68,6 +73,8 @@ func ReadCorpusWithExcludes(name, wikiRoot string, exclude []string) ([]CorpusIt
 		return readCVECorpus()
 	case "sessions":
 		return readSessionsCorpus()
+	case "external-cves":
+		return readExternalCVEsCorpus(wikiRoot)
 	default:
 		return nil, fmt.Errorf("unknown corpus %q (known: %v)", name, KnownCorpora)
 	}
@@ -99,6 +106,67 @@ func readWikiCorpus(root string, exclude []string) ([]CorpusItem, error) {
 			Text:       string(data),
 			MTime:      mtime,
 			Corpus:     "wiki",
+			SHA256:     sha256Hex(data),
+		})
+	}
+	return out, nil
+}
+
+// readExternalCVEsCorpus reads the threat-feed markdown the weekly refresh
+// writes into <wiki>/concepts/external-cves (NVD, OSV, CISA KEV, ExploitDB,
+// GHSA). It is a corpus of its own rather than part of "wiki" for two reasons:
+// 5,767 generated files would make every wiki index pay for them, and they are
+// feed data, which should not sit at the operator's own notes' trust level in
+// the same ranking.
+//
+// An empty or absent directory is a normal state before the first refresh
+// writes anything, so it yields no items rather than an error — the caller's
+// "no items found" message is clearer than a bare lstat failure.
+func readExternalCVEsCorpus(wikiRoot string) ([]CorpusItem, error) {
+	// Precedence: an explicit directory argument (the caller named one), then
+	// RAG_EXTERNAL_CVES_ROOT, then <wiki root>/concepts/external-cves. The
+	// argument must win — the refresh script passes the converted dump's path
+	// directly, and ignoring it indexed an empty directory.
+	root := ""
+	if wikiRoot != "" {
+		root = wikiRoot
+	}
+	if root == "" {
+		root = os.Getenv("RAG_EXTERNAL_CVES_ROOT")
+	}
+	if root == "" {
+		base := os.Getenv("RAG_WIKI_ROOT")
+		if base == "" {
+			return nil, fmt.Errorf("external-cves: pass a directory or set RAG_WIKI_ROOT / RAG_EXTERNAL_CVES_ROOT")
+		}
+		root = filepath.Join(base, "concepts", "external-cves")
+	}
+	if _, err := os.Stat(root); err != nil {
+		if os.IsNotExist(err) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	files, err := WalkMarkdownFiles(root, nil)
+	if err != nil {
+		return nil, err
+	}
+	var out []CorpusItem
+	for _, f := range files {
+		data, err := os.ReadFile(f)
+		if err != nil {
+			continue
+		}
+		fi, _ := os.Stat(f)
+		var mtime int64
+		if fi != nil {
+			mtime = fi.ModTime().Unix()
+		}
+		out = append(out, CorpusItem{
+			SourcePath: f,
+			Text:       string(data),
+			MTime:      mtime,
+			Corpus:     "external-cves",
 			SHA256:     sha256Hex(data),
 		})
 	}
