@@ -68,6 +68,38 @@ rag --phase-set <phase>       Set the serving phase
 
 Corpus roots are configurable via environment variables (e.g. `RAG_WIKI_ROOT`).
 
+## MCP server
+
+`rag-mcp` exposes the store to coding agents as an MCP server over stdio, so
+retrieval is a tool call rather than a shell command an agent has to remember.
+
+```sh
+go build -o ~/.local/bin/rag-mcp ./cmd/rag-mcp
+```
+
+Register it as `rag` with any MCP client. It exposes one tool:
+
+| tool | arguments | returns |
+|---|---|---|
+| `rag_search` | `query` (required), `top_k` (1–20, default 5), `corpus` (`all`/`wiki`/`writeups`/`cve`/`claude-mem`/`sessions`) | ranked candidates with source path, section, score and a snippet |
+
+The server is read-only: it never indexes or writes to the store. It shells out
+to `rag query`, so it shares the binary's model-version pinning, its logbook and
+its behaviour.
+
+**What `all` means.** A default search covers every corpus except `sessions`.
+Session transcripts are 39% of the index, duplicate what the wiki already says,
+and are already served better by a dedicated session-memory tool; they remain
+reachable with `corpus: sessions`.
+
+**When to reach for it.** Conceptual or cross-corpus questions — "what do I know
+about X", "have I seen this before" — where the answer could be in notes,
+writeups or the CVE corpus. For an exact identifier (a GHSA id, a function name,
+a file path) a plain grep is faster and more precise: embeddings rank identifiers
+poorly.
+
+## License
+
 ## License
 
 MIT
