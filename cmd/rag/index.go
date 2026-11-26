@@ -157,9 +157,14 @@ Chunks are embedded via the in-process ONNX embedder (search_document: prefix).
 			// idle box. Indexing does not cohabit well with a working session;
 			// prefer the nightly per-corpus jobs, or run a full reindex when the
 			// machine is otherwise quiet.
+			// Default 2, not 4. Measured 2026-11-26 on a cold writeups index:
+			// 2 workers peaked at 2.77GB/220s; 4 workers at 4.90GB/162s — 77%
+			// more RSS for 27% less wall. A default of 4 is part of how a full
+			// `index all` reached 18.9GB and was OOM-killed on a 30GB box.
+			// Raise it with --workers when the machine is idle.
 			workers := poolSize
 			if workers <= 0 {
-				workers = 4
+				workers = 2
 			}
 			e, err := embedder.NewPool(modelPath, workers)
 			if err != nil {

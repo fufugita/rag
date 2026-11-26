@@ -137,10 +137,12 @@ func New(modelDir string) (*Embedder, error) {
 	return &Embedder{modelDir: modelDir, tok: tok, onnxPath: onnxPath, sess: sess}, nil
 }
 
-// ortuThreads is the ORT intra-op thread count (4 default — a balance between
-// per-embed latency for long chunks and not thrashing the whole machine during
-// a sequential index; tune with --threads).
-var ortuThreads = 4
+// ortuThreads is the ORT intra-op thread count. Default 2: measured
+// 2026-11-26, going 1 -> 2 threads kept peak RSS flat (2.69GB -> 2.74GB) while
+// halving index wall time (420s -> 235s). Threads are nearly free in memory;
+// the pool width is what costs, so take the cheap win here and tune workers
+// via --workers instead. Raise with --threads on a quiet box.
+var ortuThreads = 2
 
 // SetNumThreads overrides the ORT intra-op thread count (must be called before
 // New).
