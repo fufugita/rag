@@ -178,6 +178,16 @@ func collectSections(doc ast.Node, src []byte, out *[]section) {
 		switch h := n.(type) {
 		case *ast.Heading:
 			if h.Level == 2 || h.Level == 3 {
+				// An ATX heading with no text ("## " on its own line) parses
+				// with zero line segments, and Segments.At(0) panics on an
+				// empty set. One such heading anywhere in the corpus killed the
+				// whole run (reproduced 2026-11-26 against the sessions corpus,
+				// which aborted on the first file it reached). A heading with no
+				// lines has no byte offset to section at, so skip it and let
+				// the text fall under the current section.
+				if h.Lines().Len() == 0 {
+					return ast.WalkContinue, nil
+				}
 				// End current section at the heading's byte offset.
 				flush(h.Lines().At(0).Start)
 				// Start a new section named by this heading's text.

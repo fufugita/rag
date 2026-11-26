@@ -208,3 +208,30 @@ func TestWalkMarkdownFiles(t *testing.T) {
 		t.Fatalf("with exclude, want 1 file, got %v", files2)
 	}
 }
+
+// TestEmptyHeadingDoesNotPanic covers an ATX heading with no text. goldmark
+// parses "## " into a Heading with zero line segments, and the section splitter
+// called Lines().At(0) unconditionally — an index-out-of-range panic that
+// aborted the whole index run on the first file containing one. Seen against
+// the sessions corpus on 2026-11-26.
+func TestEmptyHeadingDoesNotPanic(t *testing.T) {
+	c := New(Options{})
+	for _, in := range []string{
+		"## \n\ntext",
+		"##\n\ntext",
+		"##\t\n\nbody",
+		"### \n",
+		"# Title\n\n## \n\nbody under empty heading\n",
+	} {
+		func() {
+			defer func() {
+				if r := recover(); r != nil {
+					t.Errorf("ChunkContent(%q) panicked: %v", in, r)
+				}
+			}()
+			if _, err := c.ChunkContent([]byte(in), "x.md"); err != nil {
+				t.Errorf("ChunkContent(%q): %v", in, err)
+			}
+		}()
+	}
+}
