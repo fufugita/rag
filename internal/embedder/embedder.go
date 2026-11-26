@@ -228,6 +228,13 @@ func (e *Embedder) embed(prefixed string) ([]float32, error) {
 	// tensors built per call are NOT leaking. 783MB is the ONNX session's own
 	// arena (two pool sessions => two arenas; check `rag index --workers N` RSS
 	// before raising the pool size on a small machine).
+	//
+	// MEASURED 2026-11-26 on a full corpus (`index sessions`, 1110 files,
+	// 9638 chunks, 2 workers): RSS settled at ~6.1GB and stayed flat across
+	// three samples 30s apart, held for the whole 34-minute run. So it is not
+	// a leak, but the 783MB figure above is for a short burst on small inputs
+	// and understates a real full-corpus run by ~8x. Budget ~3GB per worker
+	// for a corpus of long inputs, not ~400MB.
 	if err := e.sess.Run(
 		[]onnxruntime.Value{inputIDs, attMask, ttIDs},
 		[]onnxruntime.Value{outTensor},
