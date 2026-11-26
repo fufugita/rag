@@ -148,6 +148,15 @@ Chunks are embedded via the in-process ONNX embedder (search_document: prefix).
 			// Measured (337-chunk file, 16 cores): workers=4 x threads=2 is the
 			// sweet spot — 50.5s vs 74.4s serial. More sessions contend on memory
 			// bandwidth; wider intra-op threads thrash. Override with --workers.
+			//
+			// Throughput on a BUSY box (2026-11-25): a full `index all` — 137k
+			// chunks, of which ~119k are claude-mem — ran at ~385 chunks/min,
+			// roughly 4.5 hours, with the machine at 0% idle and load 24. That
+			// figure is contention, not embedder cost: the same embed measured
+			// 398ms while saturated against the ~16ms embedder.go quotes for an
+			// idle box. Indexing does not cohabit well with a working session;
+			// prefer the nightly per-corpus jobs, or run a full reindex when the
+			// machine is otherwise quiet.
 			workers := poolSize
 			if workers <= 0 {
 				workers = 4
