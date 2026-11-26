@@ -345,8 +345,16 @@ Chunks are embedded via the in-process ONNX embedder (search_document: prefix).
 			// dirs. Without this, --exclude changes leave stale chunks in the
 			// store forever (the external-CVE dump regression: ~13k chunks at
 			// trust 1.0 polluting top-k retrieval).
+			// Every corpus enumerates its full item list before this point (the
+			// sqlite- and JSON-backed ones read all rows; the file-backed ones
+			// walk the tree), so anything in the store that wasn't walked is
+			// genuinely gone upstream. This was scoped to wiki while the other
+			// corpora were newer; the effect was that a CVE dropped from
+			// nuclei-templates stayed in the store forever. Measured 2026-11-26:
+			// 23 cve chunks for CVEs no longer in cves.json, all with an empty
+			// sha256 because they were never re-walked.
 			pruned := 0
-			if corpus == "wiki" {
+			{
 				walked := map[string]bool{}
 				for _, it := range items {
 					walked[it.SourcePath] = true
