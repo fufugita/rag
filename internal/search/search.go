@@ -37,7 +37,12 @@ func Search(e *embedder.Embedder, st *store.Store, query string, k int, corpus .
 	// against the text embedder — image chunks (SigLIP) live in a different
 	// embedding space and are served by SearchCrossModal, so they must not
 	// trip the guard.
-	all, err := st.GetAll(readFilter)
+	//
+	// GetAllVectors, not GetAll: the guard reads only model_version. This used
+	// to pull every chunk body a second time — store.Search immediately
+	// re-read the same rows — doubling the query's memory and I/O for a field
+	// that lives in one column.
+	all, err := st.GetAllVectors(readFilter)
 	if err != nil {
 		return nil, err
 	}
