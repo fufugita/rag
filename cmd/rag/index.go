@@ -40,6 +40,9 @@ Chunks are embedded via the in-process ONNX embedder (search_document: prefix).
 
 --dry-run   chunk + print stats, but do not embed or write.
 --exclude   skip directories containing this substring (repeatable, wiki only).
+            graphify-out and external-cves are always skipped in the wiki walk,
+            so a full reindex matches the daily job; passing them again is a
+            no-op.
 --model-path  override the embedder model directory.
 --store-path  override the vector store DB path.`,
 		Args: cobra.MaximumNArgs(2),
