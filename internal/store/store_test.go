@@ -277,3 +277,38 @@ func hitIDs(hits []Hit) string {
 	}
 	return strings.Join(ids, ",")
 }
+
+// TestFileEntriesOnePerFileWithRealHash covers the repair state: a file whose
+// chunks disagree about sha256 because some were written before the hash fix
+// (blank) and some after (real). FileEntries used to group by sha256 as well,
+// returning two rows for the file; the caller keeps the last into a map, so if
+// the blank row came last the file looked unindexed and was re-embedded on
+// every run forever.
+func TestFileEntriesOnePerFileWithRealHash(t *testing.T) {
+	s, err := Open(filepath.Join(t.TempDir(), "t.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+
+	path := "/x/a.md"
+	for _, c := range []Chunk{
+		{ID: "1", SourcePath: path, SourceCorpus: "sessions", SHA256: "", Vector: []float32{1, 0}, ChunkTotal: 2},
+		{ID: "2", SourcePath: path, SourceCorpus: "sessions", SHA256: "realhash", Vector: []float32{0, 1}, ChunkTotal: 2},
+	} {
+		if err := s.UpsertChunk(c); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	fe, err := s.FileEntries("sessions")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(fe) != 1 {
+		t.Fatalf("got %d entries for one file, want 1: %+v", len(fe), fe)
+	}
+	if fe[0].SHA256 != "realhash" {
+		t.Fatalf("sha=%q, want the non-empty hash", fe[0].SHA256)
+	}
+}

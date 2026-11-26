@@ -251,15 +251,25 @@ type FileEntry struct {
 
 // FileEntries returns one entry per source file (by its current max
 // chunk_total), optionally filtered by corpus.
+//
+// One entry per file, not per (file, sha256): grouping by sha256 as well
+// returned two rows for any file whose chunks disagreed about the hash, and
+// the caller keeps the last one into a map. That happens exactly while a file
+// is being repaired — old chunks written when the hash was blank, new ones
+// with the real hash — and if the blank row sorted last the file looked
+// unindexed and was re-embedded on every single run, forever. Prefer the
+// non-empty hash (the newer, correct one) and fall back to whatever is there.
 func (s *Store) FileEntries(corpus ...string) ([]FileEntry, error) {
-	query := `SELECT source_path, sha256, MAX(chunk_total) AS total
+	query := `SELECT source_path,
+       COALESCE(MAX(NULLIF(sha256, '')), MAX(sha256)) AS sha,
+       MAX(chunk_total) AS total
 FROM chunks`
 	var args []any
 	if len(corpus) > 0 && corpus[0] != "" && corpus[0] != "all" {
 		query += ` WHERE source_corpus = ?`
 		args = append(args, corpus[0])
 	}
-	query += ` GROUP BY source_path, sha256 ORDER BY source_path`
+	query += ` GROUP BY source_path ORDER BY source_path`
 	rows, err := s.db.Query(query, args...)
 	if err != nil {
 		return nil, fmt.Errorf("file entries: %w", err)
