@@ -36,3 +36,27 @@ func TestPool_CloseIsIdempotent(t *testing.T) {
 	pool.Close()
 	pool.Close()
 }
+
+// ModelVersion takes a session from the pool. If every session is held by a
+// concurrent EmbedDocument, it blocks. Callers must not call it from a path
+// that the session holders are waiting on.
+func TestPool_ModelVersionBlocksWhenSessionsHeld(t *testing.T) {
+	p := &Pool{sems: make(chan *Embedder, 1)}
+	p.sems <- &Embedder{}
+	held, release := make(chan struct{}), make(chan struct{})
+	go func() { e := <-p.sems; close(held); <-release; p.sems <- e }()
+	<-held
+	done := make(chan struct{})
+	go func() { p.ModelVersion(); close(done) }()
+	select {
+	case <-done:
+		t.Fatal("ModelVersion did not block while the only session was held; the deadlock premise is wrong")
+	case <-time.After(200 * time.Millisecond):
+	}
+	close(release)
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("ModelVersion never returned after the session was released")
+	}
+}

@@ -178,6 +178,16 @@ Chunks are embedded via the in-process ONNX embedder (search_document: prefix).
 				vecs   [][]float32
 			}
 
+			// Hoisted out of the per-chunk write loop. Pool.ModelVersion takes a
+			// session from the pool's channel, and this loop runs in the
+			// collector while every worker is blocked sending to `results`,
+			// which the collector is not draining because it is here. Once the
+			// workers hold all the sessions, ModelVersion blocked forever
+			// waiting for one: a hard deadlock at ~600% CPU, zero writes, no
+			// error (2026-11-26, the claude-mem and external-cves runs).
+			// The version is invariant for the run.
+			modelVersion := e.ModelVersion()
+
 			jobs := make(chan chunker.CorpusItem)
 			results := make(chan fileJob, workers)
 			var wg sync.WaitGroup
@@ -194,6 +204,16 @@ Chunks are embedded via the in-process ONNX embedder (search_document: prefix).
 					chunks, err = c.ChunkFile(item.SourcePath)
 				} else {
 					chunks, err = c.ChunkContent([]byte(item.Text), item.SourcePath)
+					// ChunkContent can't know the file hash — it only sees the
+					// text — so it leaves Chunk.FileHash empty. ChunkFile hashes
+					// the bytes it read. Non-wiki corpora take the ChunkContent
+					// path, so every chunk they wrote carried sha256="", and the
+					// incremental check (real hash vs stored) never matched its
+					// own prior output: each run re-chunked and re-embedded every
+					// file. The reader already hashed the bytes; use that.
+					for i := range chunks {
+						chunks[i].FileHash = item.SHA256
+					}
 				}
 				if err != nil {
 					fmt.Fprintf(cmd.ErrOrStderr(), "WARN: chunk %s: %v\n", item.SourcePath, err)
@@ -291,7 +311,7 @@ Chunks are embedded via the in-process ONNX embedder (search_document: prefix).
 						Text:         ch.Text,
 						SHA256:       ch.FileHash,
 						MTime:        item.MTime,
-						ModelVersion: e.ModelVersion(),
+						ModelVersion: modelVersion,
 						Frontmatter:  fmJSON,
 						LinkedPages:  joinJSON(ch.LinkedPages),
 						CodeBlock:    ch.CodeBlock,
