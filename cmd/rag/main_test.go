@@ -204,3 +204,19 @@ func TestIndexAllRejectsDirectoryArgument(t *testing.T) {
 		t.Fatalf("unexpected error: %v", err)
 	}
 }
+
+// A file whose chunk failed to embed must not be recorded with its real hash.
+// The incremental path compares the stored hash to decide "unchanged"; storing
+// the real hash while a chunk is missing means the file is never revisited and
+// the chunk is lost for good (seen 2026-11-26: a 47-chunk file kept 46).
+func TestStoredFileHashIsBlankWhenAnEmbedFailed(t *testing.T) {
+	const real = "abc123"
+	if got := storedFileHash(real, 0); got != real {
+		t.Errorf("no failures: got %q, want the real hash", got)
+	}
+	for _, n := range []int{1, 2, 47} {
+		if got := storedFileHash(real, n); got != "" {
+			t.Errorf("%d failed chunks: got %q, want blank so the file retries", n, got)
+		}
+	}
+}

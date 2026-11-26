@@ -134,6 +134,7 @@ Chunks are embedded via the in-process ONNX embedder (search_document: prefix).
 
 			start := time.Now()
 			var newChunks, skippedFiles, changedFiles int
+			var failedFiles, failedChunks int
 
 			// Dispatch: wiki-images uses SigLIP image embedder; everything
 			// else uses the Nomic text embedder.
@@ -181,6 +182,10 @@ Chunks are embedded via the in-process ONNX embedder (search_document: prefix).
 				item   chunker.CorpusItem
 				chunks []chunker.Chunk
 				vecs   [][]float32
+				// embedFailed counts chunks that could not be embedded, and
+				// lastEmbedErr keeps the first error for reporting.
+				embedFailed  int
+				lastEmbedErr error
 			}
 
 			// Hoisted out of the per-chunk write loop. Pool.ModelVersion takes a
@@ -232,6 +237,9 @@ Chunks are embedded via the in-process ONNX embedder (search_document: prefix).
 				tEmb := time.Now()
 				idx := make(chan int)
 				var ewg sync.WaitGroup
+				var failed int
+				var failMu sync.Mutex
+				var firstErr2 error
 				for w := 0; w < workers; w++ {
 					ewg.Add(1)
 					go func() {
@@ -240,6 +248,12 @@ Chunks are embedded via the in-process ONNX embedder (search_document: prefix).
 							v, verr := e.EmbedDocument(chunks[i].Text)
 							if verr != nil {
 								fmt.Fprintf(cmd.ErrOrStderr(), "WARN: embed %s: %v\n", item.SourcePath, verr)
+								failMu.Lock()
+								failed++
+								if firstErr2 == nil {
+									firstErr2 = verr
+								}
+								failMu.Unlock()
 								continue
 							}
 							vecs[i] = v
@@ -255,7 +269,7 @@ Chunks are embedded via the in-process ONNX embedder (search_document: prefix).
 					fmt.Fprintf(cmd.ErrOrStderr(), "TRACE embed %s: chunks=%d %s\n",
 						item.SourcePath, len(chunks), time.Since(tEmb).Round(time.Millisecond))
 				}
-				results <- fileJob{item: item, chunks: chunks, vecs: vecs}
+				results <- fileJob{item: item, chunks: chunks, vecs: vecs, embedFailed: failed, lastEmbedErr: firstErr2}
 			}
 
 			go func() {
@@ -301,6 +315,17 @@ Chunks are embedded via the in-process ONNX embedder (search_document: prefix).
 					firstErr = fmt.Errorf("delete stale %s: %w", item.SourcePath, err)
 					break
 				}
+				// If any chunk failed to embed, write the file's chunks with a
+				// BLANK file hash so the next run retries it. Storing the real
+				// hash while a chunk is missing marks the file "unchanged"
+				// forever, and the lost chunk is never re-embedded. Observed
+				// 2026-11-26: one ONNX error left a 47-chunk file with 46
+				// chunks, permanently.
+				fileHash := storedFileHash(item.SHA256, job.embedFailed)
+				if job.embedFailed > 0 {
+					failedFiles++
+					failedChunks += job.embedFailed
+				}
 				for i, ch := range job.chunks {
 					vec := job.vecs[i]
 					if vec == nil {
@@ -314,7 +339,7 @@ Chunks are embedded via the in-process ONNX embedder (search_document: prefix).
 						ChunkIndex:   ch.ChunkIndex,
 						ChunkTotal:   ch.ChunkTotal,
 						Text:         ch.Text,
-						SHA256:       ch.FileHash,
+						SHA256:       fileHash,
 						MTime:        item.MTime,
 						ModelVersion: modelVersion,
 						Frontmatter:  fmJSON,
@@ -384,6 +409,10 @@ Chunks are embedded via the in-process ONNX embedder (search_document: prefix).
 			if pruned > 0 {
 				fmt.Fprintf(cmd.OutOrStdout(), "  sources pruned: %d (no longer walked)\n", pruned)
 			}
+			if failedFiles > 0 {
+				fmt.Fprintf(cmd.OutOrStdout(), "  files with failed embeds: %d (%d chunks); left unhashed and will retry next run\n",
+					failedFiles, failedChunks)
+			}
 			fmt.Fprintf(cmd.OutOrStdout(), "  total chunks  : %d\n", count)
 			fmt.Fprintf(cmd.OutOrStdout(), "  corpus hash   : %s\n", corpusHash)
 			fmt.Fprintf(cmd.OutOrStdout(), "  model version : %s\n", e.ModelVersion())
@@ -401,6 +430,21 @@ Chunks are embedded via the in-process ONNX embedder (search_document: prefix).
 }
 
 // dryRunIndex chunks every item and prints aggregate stats without embedding.
+// storedFileHash decides what hash a file's chunks are written with.
+//
+// When every chunk embedded, that is the file's real hash and the next run
+// skips it. When any chunk failed, it is blank on purpose: the stored hash is
+// what the incremental path compares against, so recording the real one while
+// a chunk is missing marks the file "unchanged" forever and the chunk is never
+// re-embedded. A blank hash never compares equal, so the file is retried on the
+// next run. Observed 2026-11-26: one ONNX error left a 47-chunk file holding 46.
+func storedFileHash(realHash string, embedFailed int) string {
+	if embedFailed > 0 {
+		return ""
+	}
+	return realHash
+}
+
 func dryRunIndex(cmd *cobra.Command, items []chunker.CorpusItem) error {
 	c := chunker.New(chunker.DefaultOptions())
 	totalChunks := 0
