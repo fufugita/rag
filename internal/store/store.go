@@ -344,6 +344,123 @@ FROM chunks`
 	return out, rows.Err()
 }
 
+// GetAllVectors loads only the fields k-NN needs: chunk ID, corpus, model
+// version and the embedding. Text, frontmatter and the other metadata stay in
+// sqlite.
+//
+// Why (measured 2026-11-25 on a 138k-chunk store): GetAll took 1.03s while the
+// cosine pass over the same vectors took 15.7ms — the 65:1 ratio says the cost
+// is moving text and vector bytes out of sqlite, not the ranking. Search only
+// needs the text of the top-k, so it fetches those separately. The filter
+// semantics are identical to GetAll's, including the "all" default and
+// DefaultExcludedCorpora; the two must stay in step.
+func (s *Store) GetAllVectors(corpus ...string) ([]Chunk, error) {
+	query := `SELECT id, model_version, vector, source_corpus FROM chunks`
+	var args []any
+	if len(corpus) > 0 && corpus[0] != "" && corpus[0] != "all" {
+		query += ` WHERE source_corpus = ?`
+		args = append(args, corpus[0])
+	} else if len(corpus) > 0 && corpus[0] == "all" && len(DefaultExcludedCorpora) > 0 {
+		ph := make([]string, len(DefaultExcludedCorpora))
+		for i, c := range DefaultExcludedCorpora {
+			ph[i] = "?"
+			args = append(args, c)
+		}
+		query += ` WHERE source_corpus NOT IN (` + strings.Join(ph, ",") + `)`
+	}
+	rows, err := s.db.Query(query, args...)
+	if err != nil {
+		return nil, fmt.Errorf("get all vectors: %w", err)
+	}
+	defer rows.Close()
+	var out []Chunk
+	for rows.Next() {
+		var c Chunk
+		var vec []byte
+		if err := rows.Scan(&c.ID, &c.ModelVersion, &vec, &c.SourceCorpus); err != nil {
+			return nil, err
+		}
+		c.Vector = decodeVector(vec)
+		out = append(out, c)
+	}
+	return out, rows.Err()
+}
+
+// GetChunks loads full rows for the given chunk IDs. Used to fetch the body of
+// the top-k hits after a vector scan, rather than carrying every body through
+// the scan.
+func (s *Store) GetChunks(ids []string) (map[string]Chunk, error) {
+	out := make(map[string]Chunk, len(ids))
+	if len(ids) == 0 {
+		return out, nil
+	}
+	ph := make([]string, len(ids))
+	args := make([]any, len(ids))
+	for i, id := range ids {
+		ph[i] = "?"
+		args[i] = id
+	}
+	rows, err := s.db.Query(`SELECT id, source_path, section, chunk_index, chunk_total, text,
+       sha256, mtime, model_version, frontmatter, linked_pages, code_block, code_lang,
+       oversized, vector, source_corpus
+FROM chunks WHERE id IN (`+strings.Join(ph, ",")+`)`, args...)
+	if err != nil {
+		return nil, fmt.Errorf("get chunks: %w", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var c Chunk
+		var cb, ov int
+		var vec []byte
+		if err := rows.Scan(&c.ID, &c.SourcePath, &c.Section, &c.ChunkIndex, &c.ChunkTotal,
+			&c.Text, &c.SHA256, &c.MTime, &c.ModelVersion, &c.Frontmatter,
+			&c.LinkedPages, &cb, &c.CodeLang, &ov, &vec, &c.SourceCorpus); err != nil {
+			return nil, err
+		}
+		c.CodeBlock = cb != 0
+		c.Oversized = ov != 0
+		c.Vector = decodeVector(vec)
+		out[c.ID] = c
+	}
+	return out, rows.Err()
+}
+
+// ModelVersions returns the distinct model versions present in the store,
+// optionally filtered by corpus. The drift guard needs only "is every text
+// chunk on the running model's version", which is this plus a set comparison —
+// it does not need every row's full body to answer.
+func (s *Store) ModelVersions(corpus ...string) (map[string]int, error) {
+	query := `SELECT model_version, COUNT(*) FROM chunks`
+	var args []any
+	if len(corpus) > 0 && corpus[0] != "" && corpus[0] != "all" {
+		query += ` WHERE source_corpus = ?`
+		args = append(args, corpus[0])
+	} else if len(corpus) > 0 && corpus[0] == "all" && len(DefaultExcludedCorpora) > 0 {
+		ph := make([]string, len(DefaultExcludedCorpora))
+		for i, c := range DefaultExcludedCorpora {
+			ph[i] = "?"
+			args = append(args, c)
+		}
+		query += ` WHERE source_corpus NOT IN (` + strings.Join(ph, ",") + `)`
+	}
+	query += ` GROUP BY model_version`
+	rows, err := s.db.Query(query, args...)
+	if err != nil {
+		return nil, fmt.Errorf("model versions: %w", err)
+	}
+	defer rows.Close()
+	out := map[string]int{}
+	for rows.Next() {
+		var v string
+		var n int
+		if err := rows.Scan(&v, &n); err != nil {
+			return nil, err
+		}
+		out[v] = n
+	}
+	return out, rows.Err()
+}
+
 // CountByCorpus returns chunk counts grouped by source_corpus.
 func (s *Store) CountByCorpus() (map[string]int, error) {
 	rows, err := s.db.Query(`SELECT source_corpus, COUNT(*) FROM chunks GROUP BY source_corpus`)

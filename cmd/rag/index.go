@@ -244,9 +244,20 @@ Chunks are embedded via the in-process ONNX embedder (search_document: prefix).
 			}
 			go func() { wg.Wait(); close(results) }()
 
+			// On the first write error the collector stops caring, but the
+			// producer is still feeding jobs and the workers are still
+			// embedding. Leaving the loop with `break` stranded all of them
+			// blocked on a channel nobody would read again — and because the
+			// embedder's defer Close then ran while workers were mid-embed, the
+			// process died on a nil dereference instead of reporting the
+			// original error. Draining keeps the shutdown ordered; the work is
+			// wasted, which is correct when the store has already failed.
 			var firstErr error
 			var tWrite time.Duration
 			for job := range results {
+				if firstErr != nil {
+					continue // drain, do not write
+				}
 				tw := time.Now()
 				item := job.item
 				if err := st.DeleteChunksBySource(item.SourcePath); err != nil {
@@ -284,9 +295,6 @@ Chunks are embedded via the in-process ONNX embedder (search_document: prefix).
 					newChunks++
 				}
 				tWrite += time.Since(tw)
-				if firstErr != nil {
-					break
-				}
 			}
 			if firstErr != nil {
 				return firstErr

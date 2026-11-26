@@ -310,6 +310,30 @@ func splitLongParagraph(p []byte, maxBytes int) [][]byte {
 	var out [][]byte
 	var cur []byte
 	for _, s := range sentences {
+		// A single "sentence" can itself exceed the cap — a generated report,
+		// a minified blob, or prose with no full stop for kilobytes. Appending
+		// it whole produced one enormous chunk that the embedder then failed
+		// on (`broadcast an axis by a dimension other than 1. 3504 by 3505`,
+		// 2026-11-25, which aborted a full reindex). Chop it at maxBytes first;
+		// this is the same rule the no-sentence fallback above already used.
+		if len(s) > maxBytes {
+			if len(cur) > 0 {
+				out = append(out, cur)
+				cur = nil
+			}
+			for len(s) > maxBytes {
+				cut := bytes.LastIndexByte(s[:maxBytes+1], ' ')
+				if cut <= 0 {
+					cut = maxBytes
+				}
+				out = append(out, s[:cut])
+				s = s[cut:]
+			}
+			if len(s) > 0 {
+				out = append(out, s)
+			}
+			continue
+		}
 		if len(cur)+len(s) > maxBytes && len(cur) > 0 {
 			out = append(out, cur)
 			cur = nil

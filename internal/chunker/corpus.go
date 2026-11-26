@@ -86,6 +86,25 @@ func readWikiCorpus(root string, exclude []string) ([]CorpusItem, error) {
 	if root == "" {
 		root = os.Getenv("RAG_WIKI_ROOT")
 	}
+	// Apply the generated-artifact exclusions even when the caller passes none.
+	// `rag index all` passes none, and without this the daily cron (which names
+	// these two explicitly) and a manual full reindex produced different
+	// indexes from the same vault. graphify-out/GRAPH_REPORT.md is a 1.9MB
+	// machine-written inventory of every file in the vault: as chunks it is
+	// 7,872 near-empty fragments that swamp k-NN, and it is regenerated, so
+	// nothing is lost by leaving it out. external-cves is its own corpus.
+	for _, d := range []string{"graphify-out", "external-cves"} {
+		found := false
+		for _, e := range exclude {
+			if e == d {
+				found = true
+				break
+			}
+		}
+		if !found {
+			exclude = append(exclude, d)
+		}
+	}
 	files, err := WalkMarkdownFiles(root, exclude)
 	if err != nil {
 		return nil, err

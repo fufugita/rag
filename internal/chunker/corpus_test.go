@@ -338,3 +338,39 @@ func TestReadExternalCVEsCorpus_MissingDirIsEmptyNotError(t *testing.T) {
 		t.Fatalf("expected 0 items, got %d", len(items))
 	}
 }
+
+// A manual `rag index all` passes no --exclude, while the daily cron names
+// graphify-out and external-cves explicitly. Without defaults the two produced
+// different indexes from the same vault — the full reindex pulled 5,767 feed
+// advisories into `wiki` at its 1.0 trust weight, which is the 2026-09-20
+// regression the cron comments warn about.
+func TestReadWikiCorpus_ExcludesGeneratedArtifactsByDefault(t *testing.T) {
+	root := t.TempDir()
+	write := func(rel string) {
+		full := filepath.Join(root, rel)
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte("# page\nbody"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("notes/keep.md")
+	write("concepts/external-cves/CVE-2026-1.md")
+	write("graphify-out/GRAPH_REPORT.md")
+
+	items, err := ReadCorpusWithExcludes("wiki", root, nil)
+	if err != nil {
+		t.Fatalf("read: %v", err)
+	}
+	if len(items) != 1 {
+		paths := make([]string, len(items))
+		for i, it := range items {
+			paths[i] = it.SourcePath
+		}
+		t.Fatalf("want only the authored page, got %d: %v", len(items), paths)
+	}
+	if !strings.HasSuffix(items[0].SourcePath, "notes/keep.md") {
+		t.Fatalf("wrong file kept: %s", items[0].SourcePath)
+	}
+}

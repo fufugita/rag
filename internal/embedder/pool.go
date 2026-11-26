@@ -61,11 +61,26 @@ func (p *Pool) ModelVersion() string {
 }
 
 // Close releases every session once.
+//
+// It does NOT close p.sems. Closing it looked tidy, but sems is the channel
+// callers both take sessions from and return them to, so a Close racing an
+// in-flight EmbedDocument turned `<-p.sems` into a read of the zero value: the
+// next line, e.EmbedDocument, then dereferenced nil and took the process down
+// with a SIGSEGV (observed 2026-11-25, 80 minutes into a full reindex, after a
+// failed batch sent the caller into its shutdown path). Draining the channel
+// instead leaves every session reachable, so a racing caller gets a real
+// session rather than nil, and Close stays idempotent via the Once.
 func (p *Pool) Close() {
 	p.closer.Do(func() {
-		close(p.sems)
-		for e := range p.sems {
-			e.Close()
+		for {
+			select {
+			case e := <-p.sems:
+				if e != nil {
+					e.Close()
+				}
+			default:
+				return
+			}
 		}
 	})
 }
