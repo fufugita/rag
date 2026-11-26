@@ -132,7 +132,16 @@ func TestPhaseShow(t *testing.T) {
 }
 
 // TestPhasePromoteNeedsAck verifies promotion without --phase-ack errors.
+//
+// The phase state lives under $HOME, so this test used to read and write the
+// developer's real phase.json: it asserted only that the command errored, and
+// from an already-promoted phase `--phase-set dev` is a no-op rather than a
+// promotion, so it passed on a fresh box and failed on a machine at dev.
+// Point $HOME at a temp dir so the test starts from a known phase (shadow)
+// and leaves the operator's state alone.
 func TestPhasePromoteNeedsAck(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+
 	cmd := newRootCmd()
 	buf := &bytes.Buffer{}
 	cmd.SetOut(buf)
@@ -141,6 +150,16 @@ func TestPhasePromoteNeedsAck(t *testing.T) {
 
 	if err := cmd.Execute(); err == nil {
 		t.Fatal("promotion without --phase-ack should error")
+	}
+
+	// With the ack, the same promotion must succeed.
+	cmd = newRootCmd()
+	buf.Reset()
+	cmd.SetOut(buf)
+	cmd.SetErr(buf)
+	cmd.SetArgs([]string{"--phase-set", "dev", "--phase-ack"})
+	if err := cmd.Execute(); err != nil {
+		t.Fatalf("promotion with --phase-ack failed: %v", err)
 	}
 }
 
