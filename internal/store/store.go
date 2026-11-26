@@ -4,8 +4,17 @@
 //
 // Rationale (documented in 04-PLAN.md): the ROADMAP's "Chroma (sqlite backend)"
 // would require running a Chroma SERVER (chroma-go is a client, not a library),
-// violating PROJECT.md's "single static binary, no daemon-by-default". At ~1000
-// chunks × 768 dims (~3MB), brute-force cosine is <5ms — no ANN index needed.
+// violating PROJECT.md's "single static binary, no daemon-by-default".
+//
+// Cost note (2026-11-25): the original "<5ms at ~1000 chunks" estimate no
+// longer holds. The store is now ~138k chunks, ~400MB of float32 vectors, and
+// Search decodes every BLOB on every call — measured 4-8s per query, which is
+// slow for an MCP tool an agent waits on. It is not yet a correctness problem,
+// but the growth is unbounded (claude-mem alone contributes ~119k chunks and
+// climbs with every session). Options, cheapest first: keep decoded vectors in
+// a process-lifetime cache (rag-mcp is long-lived, so this amortises to zero
+// after the first query); store vectors as float16 or int8; or add an ANN
+// index. Do not raise the corpus set again before at least the cache lands.
 package store
 
 import (
