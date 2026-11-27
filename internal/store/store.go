@@ -247,6 +247,11 @@ type FileEntry struct {
 	SourcePath string
 	SHA256     string
 	ChunkTotal int
+	// Rows is how many chunk rows actually exist for the file; ChunkTotal is
+	// what the file claimed when it was chunked. They differ when chunks were
+	// lost after being counted, and Rows < ChunkTotal is the only evidence
+	// left once the file hash has been written.
+	Rows int
 }
 
 // FileEntries returns one entry per source file (by its current max
@@ -262,7 +267,8 @@ type FileEntry struct {
 func (s *Store) FileEntries(corpus ...string) ([]FileEntry, error) {
 	query := `SELECT source_path,
        COALESCE(MAX(NULLIF(sha256, '')), MAX(sha256)) AS sha,
-       MAX(chunk_total) AS total
+       MAX(chunk_total) AS total,
+       COUNT(*) AS rows
 FROM chunks`
 	var args []any
 	if len(corpus) > 0 && corpus[0] != "" && corpus[0] != "all" {
@@ -278,7 +284,7 @@ FROM chunks`
 	var out []FileEntry
 	for rows.Next() {
 		var e FileEntry
-		if err := rows.Scan(&e.SourcePath, &e.SHA256, &e.ChunkTotal); err != nil {
+		if err := rows.Scan(&e.SourcePath, &e.SHA256, &e.ChunkTotal, &e.Rows); err != nil {
 			return nil, err
 		}
 		out = append(out, e)

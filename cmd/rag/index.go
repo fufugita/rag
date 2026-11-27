@@ -128,8 +128,12 @@ Chunks are embedded via the in-process ONNX embedder (search_document: prefix).
 				return fmt.Errorf("read existing index: %w", err)
 			}
 			indexedSHA := map[string]string{}
+			indexedCount := map[string]int{} // chunk_total the file claimed
+			indexedRows := map[string]int{}  // chunk rows actually present
 			for _, fe := range existing {
 				indexedSHA[fe.SourcePath] = fe.SHA256
+				indexedCount[fe.SourcePath] = fe.ChunkTotal
+				indexedRows[fe.SourcePath] = fe.Rows
 			}
 
 			start := time.Now()
@@ -276,10 +280,23 @@ Chunks are embedded via the in-process ONNX embedder (search_document: prefix).
 				defer close(jobs)
 				for _, item := range items {
 					if prev, ok := indexedSHA[item.SourcePath]; ok && prev == item.SHA256 {
-						mu.Lock()
-						skippedFiles++
-						mu.Unlock()
-						continue
+						// Hash matches, but that alone is not sufficient: a file
+						// written before the failed-embed retry existed carries
+						// its real hash while chunks are missing from the store,
+						// so it would be skipped forever. Each chunk records the
+						// file's chunk_total, so if fewer rows exist than that,
+						// chunks were lost after being counted — re-index rather
+						// than skip. This needs no re-chunking: the damage is
+						// visible from the stored rows alone.
+						if have, total := indexedRows[item.SourcePath], indexedCount[item.SourcePath]; have < total {
+							fmt.Fprintf(cmd.ErrOrStderr(), "WARN: %s holds %d of %d chunks; re-indexing to restore the missing ones\n",
+								item.SourcePath, have, total)
+						} else {
+							mu.Lock()
+							skippedFiles++
+							mu.Unlock()
+							continue
+						}
 					}
 					jobs <- item
 				}

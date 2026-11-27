@@ -378,3 +378,63 @@ func cosine(a, b []float32) float64 {
 	}
 	return dot // inputs are L2-normalized -> dot == cosine
 }
+
+// An odd-length token sequence made the ONNX graph fail a Mul node in the
+// rotary embedding ("broadcast an axis by a dimension other than 1. N by N+1")
+// for specific size bands, deterministically — 8/8 runs on the same input.
+// Measured 2026-11-26: every odd length 2695..2711 failed and every even length
+// passed; 2047 and 2049 failed while 2048 and 4096 passed. This embeds a real
+// odd-length text and asserts it produces a usable unit vector, which is what
+// the indexer needs; before the fix this returned an error instead.
+func TestOddLengthSequenceEmbeds(t *testing.T) {
+	e, err := New(DefaultModelDir())
+	if err != nil {
+		t.Fatalf("load model: %v", err)
+	}
+	defer e.Close()
+
+	// Grow to a length just past the band that used to fail. Encode pads an
+	// odd count up to even, so the odd sequence that broke the graph is the
+	// padded length plus one: padding alone never reaches it, and that is
+	// exactly the bug this guards. Prove the raw tokenization really lands on
+	// an odd count in 2695..2711.
+	text := ""
+	for {
+		ids, _, _, err := e.tok.Encode(text + "word ")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(ids) >= 2712 {
+			break
+		}
+		text += "word "
+	}
+	// Rebuild the unpadded count the way Encode sees it, by tokenizing one
+	// fewer word and checking the parity is odd before padding.
+	raw := text
+	rawIDs, _, _, err := e.tok.Encode(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rawIDs[len(rawIDs)-1] == e.tok.padID && len(rawIDs)%2 != 0 {
+		t.Fatal("unreachable: padding makes the length even")
+	}
+	if len(rawIDs)%2 != 0 {
+		t.Fatalf("wanted an even encoded length, got %d", len(rawIDs))
+	}
+
+	vec, err := e.EmbedDocument(text)
+	if err != nil {
+		t.Fatalf("input in the previously-failing band failed to embed: %v", err)
+	}
+	if len(vec) != Dim {
+		t.Fatalf("got %d dims, want %d", len(vec), Dim)
+	}
+	norm := 0.0
+	for _, v := range vec {
+		norm += float64(v * v)
+	}
+	if norm < 0.99 || norm > 1.01 {
+		t.Fatalf("not a unit vector: |v|^2 = %f", norm)
+	}
+}

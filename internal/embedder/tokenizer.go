@@ -54,6 +54,8 @@ func SessionBucket(n int) int {
 // pipeline from vocab.txt using the same components the HF config declares.
 type Tokenizer struct {
 	tk *tokenizer.Tokenizer
+	// padID pads an odd-length sequence to even length. See Encode.
+	padID int
 }
 
 // LoadTokenizer builds a Nomic-compatible BERT WordPiece tokenizer from the
@@ -105,6 +107,11 @@ func LoadTokenizer(modelDir string) (*Tokenizer, error) {
 		processor.PostToken{Id: clsID, Value: "[CLS]"},
 	))
 
+	padID, ok := tk.TokenToId("[PAD]")
+	if !ok {
+		return nil, errors.New("vocab.txt missing [PAD] token")
+	}
+
 	// Register the BERT special tokens so they are never split.
 	for _, sp := range []string{"[PAD]", "[UNK]", "[CLS]", "[SEP]", "[MASK]"} {
 		tk.AddSpecialTokens([]tokenizer.AddedToken{tokenizer.NewAddedToken(sp, true)})
@@ -113,7 +120,7 @@ func LoadTokenizer(modelDir string) (*Tokenizer, error) {
 	// WordPiece decoder (for Decode; not used at embed time but keeps round-trips sane).
 	tk.WithDecoder(decoder.DefaultWordpieceDecoder())
 
-	return &Tokenizer{tk: tk}, nil
+	return &Tokenizer{tk: tk, padID: padID}, nil
 }
 
 // Encode tokenizes text into token IDs, applying Nomic's special-token
@@ -156,6 +163,26 @@ func (t *Tokenizer) Encode(text string) (ids []int, attention []int, dropped int
 		dropped = len(ids) - MaxInputTokens
 		ids = ids[:MaxInputTokens]
 		attention = attention[:MaxInputTokens]
+	}
+
+	// Pad an odd-length sequence to even length.
+	//
+	// ONNX Runtime's CPU EP fails a Mul node inside the rotary embedding with
+	// "Attempting to broadcast an axis by a dimension other than 1. N by N+1"
+	// for ODD sequence lengths in some size bands, and succeeds for the even
+	// length one either side of it. Measured 2026-11-26 on nomic-embed-text
+	// v1.5 fp16: every odd length in 2695..2711 failed and every even length
+	// passed; 2047 and 2049 failed while 2048, 2100 and 4096 passed. The same
+	// input failed 8/8 runs, so it is deterministic, and adding a single token
+	// to a failing input (2703 -> 2704) made it succeed. It tracks the length
+	// parity, not the content.
+	//
+	// One [PAD] with mask 0 restores the even parity. [PAD] is weighted 0 by
+	// the attention mask, so mean-pooling over it leaves the vector unchanged:
+	// this is a workaround for the graph, not a change of semantics.
+	if len(ids)%2 == 1 {
+		ids = append(ids, t.padID)
+		attention = append(attention, 0)
 	}
 	return ids, attention, dropped, nil
 }
